@@ -431,12 +431,14 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 		commandDone(calculator.getTime());
 		break;
 
-	case C_PSET:
+	case C_PSET: {
 		if (calculator.limitReached()) return;
+		EmuTime t0 = calculator.getTime(); // all accesses of this pixel happen at t0
 		calculator.next(Delta::CMD_24);
-		v9968Pset(DX, DY, COL, calculator.getTime());
-		commandDone(calculator.getTime());
+		v9968Pset(DX, DY, COL, t0);
+		commandDone(t0);
 		break;
+	}
 
 	case C_SRCH: {
 		bool eq = (ARG & EQ) != 0;
@@ -462,20 +464,21 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 	case C_LINE: {
 		unsigned mask = 0x7FF;
 		while (!calculator.limitReached()) {
+			EmuTime t0 = calculator.getTime(); // all accesses of this pixel happen at t0
 			calculator.next(Delta::CMD_24);
-			v9968Pset(ADX, DY, COL, calculator.getTime());
+			v9968Pset(ADX, DY, COL, t0);
 			Delta delta = Delta::CMD_84;
 			if ((ARG & MAJ) == 0) {
 				// X-axis is the major direction.
 				ADX += TX;
 				if (ANX++ == NX || v9968OutX(int(ADX))) {
-					commandDone(calculator.getTime());
+					commandDone(t0);
 					break;
 				}
 				if (ASX < NY) {
 					ASX += NX;
 					if ((TY < 0) && (DY == 0)) {
-						commandDone(calculator.getTime());
+						commandDone(t0);
 						break;
 					}
 					DY = (DY + TY) & yMask;
@@ -485,7 +488,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 			} else {
 				// Y-axis is the major direction.
 				if ((TY < 0) && (DY == 0)) {
-					commandDone(calculator.getTime());
+					commandDone(t0);
 					break;
 				}
 				DY = (DY + TY) & yMask;
@@ -496,7 +499,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 				}
 				ASX = (ASX - NY) & mask;
 				if (ANX++ == NX || v9968OutX(int(ADX))) {
-					commandDone(calculator.getTime());
+					commandDone(t0);
 					break;
 				}
 			}
@@ -511,6 +514,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 		unsigned nxCount = NX ? NX : 2048;
 		bool useSY = (code == C_LMMM);
 		while (!calculator.limitReached()) {
+			EmuTime t0 = calculator.getTime(); // all accesses of this pixel happen at t0
 			uint8_t src = COL;
 			if (code == C_LMMM) {
 				src = v9968Point(ASX, SY);
@@ -527,7 +531,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 				calculator.next(Delta::CMD_32);
 			}
 			calculator.next(Delta::CMD_24);
-			v9968Pset(ADX, DY, src, calculator.getTime());
+			v9968Pset(ADX, DY, src, t0);
 
 			Delta delta = (code == C_LMMV) ? Delta::CMD_72 : Delta::CMD_60;
 			++ANX;
@@ -549,7 +553,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 					lrmmY = lrmmY2;
 				}
 				if (nextLine(useSY)) {
-					commandDone(calculator.getTime());
+					commandDone(t0);
 					break;
 				}
 			} else {
@@ -573,13 +577,14 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 		bool useSY = (code != C_HMMV);
 		unsigned& srcX = (code == C_YMMM) ? ADX : ASX;
 		while (!calculator.limitReached()) {
+			EmuTime t0 = calculator.getTime(); // all accesses of this pixel happen at t0
 			unsigned dAddr = v9968Addr(ADX, DY);
 			if (code == C_HMMV) {
-				vram.cmdWrite(dAddr, COL, calculator.getTime());
+				vram.cmdWrite(dAddr, COL, t0);
 			} else {
 				uint8_t b = vram.cmdReadWindow.readNP(v9968Addr(srcX, SY));
 				calculator.next(Delta::CMD_24);
-				vram.cmdWrite(dAddr, b, calculator.getTime());
+				vram.cmdWrite(dAddr, b, t0);
 			}
 			Delta delta = (code == C_HMMV) ? Delta::CMD_46
 			            : (code == C_HMMM) ? Delta::CMD_60 : Delta::CMD_36;
@@ -591,7 +596,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 				delta = (code == C_HMMV) ? Delta::CMD_46_58
 				      : (code == C_HMMM) ? Delta::CMD_60_68 : Delta::CMD_36_68;
 				if (nextLine(useSY)) {
-					commandDone(calculator.getTime());
+					commandDone(t0);
 					break;
 				}
 			} else {
@@ -688,6 +693,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 		unsigned numChars = NX ? NX : 512;
 		uint8_t bg = vdp.peekRegister(12, limit);
 		while (!calculator.limitReached()) {
+			EmuTime t0 = calculator.getTime(); // all accesses of this pixel happen at t0
 			if (bitIdx == 0) {
 				// read the next pattern byte
 				fontByte = vram.cmdReadWindow.readNP(fontAddr & 0x3FFFF);
@@ -699,7 +705,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 			--bitIdx;
 			uint8_t src = (fontByte & (1 << bitIdx)) ? fgColor : bg;
 			calculator.next(Delta::CMD_24);
-			v9968Pset(ADX, DY, src, calculator.getTime());
+			v9968Pset(ADX, DY, src, t0);
 			Delta delta = Delta::CMD_72;
 
 			int nx = int(ADX) + TX;
@@ -718,7 +724,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 					int cx = int(charDX) + 8 * TX;
 					if ((charIdx >= numChars) || v9968OutX(cx)) {
 						DX = v9968OutX(cx) ? DX : unsigned(cx);
-						commandDone(calculator.getTime());
+						commandDone(t0);
 						break;
 					}
 					charDX = unsigned(cx);

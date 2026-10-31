@@ -101,6 +101,15 @@
       <sramname>v9968-configrom-jp.flash</sramname>
     </V9968SystemController>
 
+    <!-- Geo3D 3D coprocessor of the V9968 Cartridge (geo3d v2.0), at
+         offsets 5 (index/status) and 7 (data) of the cartridge's port
+         block: #9D/#9F next to the V9968 at #98. -->
+    <Geo3D id="Geo3D">
+      <io base="0x9D" num="1" type="IO"/>
+      <io base="0x9F" num="1" type="IO"/>
+      <vdp>VDP</vdp>
+    </Geo3D>
+
     <PSG id="PSG">
       <type>YM2149</type>
       <keyboardlayout>50on</keyboardlayout>
