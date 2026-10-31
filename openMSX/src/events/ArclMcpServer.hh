@@ -99,9 +99,11 @@ private:
 		std::function<void(const std::string& reason, int used)> done;
 		std::string afterId;
 		std::string prevThrottle;
+		bool untilBreak = false; // a breakpoint / watchpoint hit ends it
 	};
 	void runFrames(int maxFrames, std::function<std::optional<std::string>()> pred,
-	               std::function<void(const std::string& reason, int used)> done);
+	               std::function<void(const std::string& reason, int used)> done,
+	               bool untilBreak = false);
 	void scheduleTick();
 	void tick();
 	void finishWait();
@@ -119,6 +121,41 @@ private:
 	void toolInputMacro(const Json& args, Reply reply);
 	void toolConsoleRead(Reply reply);
 	void toolCommand(const Json& args, Reply reply);
+	// L2
+	void toolRegisters(Reply reply);
+	void toolWriteRegisters(const Json& args, Reply reply);
+	void toolReadMem(const Json& args, Reply reply);
+	void toolWriteMem(const Json& args, Reply reply);
+	void toolDisasm(const Json& args, Reply reply);
+	void toolStack(const Json& args, Reply reply);
+	void toolBreakpoint(const Json& args, Reply reply);
+	void toolStep(const Json& args, Reply reply);
+
+	// breakpoints / watchpoints created by ARCL
+	struct Breakpoint {
+		int id = 0;
+		std::string type;  // exec / read / write / access
+		std::string space; // memory / io
+		int address = 0;
+		int length = 1;
+		int hits = 0;
+		std::vector<std::string> osIds; // openMSX bp#N / wp#N
+	};
+	void installBreakpoint(Breakpoint& bp);
+	void uninstallBreakpoint(Breakpoint& bp);
+	void reinstallBreakpoints();
+	[[nodiscard]] Json breakpointJson(const Breakpoint& bp) const;
+	void onHit(std::span<const TclObject> tokens);
+	void onStepped();
+	[[nodiscard]] std::string disasmAt(int address);
+	[[nodiscard]] TclObject tclObj(std::string_view cmd);
+	std::map<int, Breakpoint> breakpoints;
+	int nextBpId = 1;
+	std::optional<Breakpoint> tempBp; // step over
+	Json lastHit;
+	// single stepping (arcl_step): continuation after 'debug step' broke again
+	std::function<void()> stepCont;
+	void stepOnce(bool over, int maxFrames, std::function<void(const std::string& reason)> k);
 
 	// helpers
 	struct KeyPos { int row; int bit; };
@@ -141,19 +178,24 @@ private:
 	std::deque<std::string> queue;
 	std::optional<Wait> wait;
 	bool waitFinished = false;
+	bool forceIgnoreHits = false; // arcl_run until_break=false
 	std::string stopReason;
 	std::map<std::string, KeyPos> heldKeys; // by ARCL
 	int mcpFd = -1;
 	bool initialized = false;
 	bool renderAllRequested = false;
 
-	struct TickCmd final : Command {
-		TickCmd(CommandController& controller, ArclMcpServer& server);
+	// internal Tcl commands (frame tick, breakpoint hit, step done)
+	struct CallbackCmd final : Command {
+		CallbackCmd(CommandController& controller, std::string_view name,
+		            std::function<void(std::span<const TclObject>)> func);
 		void execute(std::span<const TclObject> tokens, TclObject& result) override;
 		[[nodiscard]] std::string help(std::span<const TclObject> tokens) const override;
-		ArclMcpServer& server;
+		std::function<void(std::span<const TclObject>)> func;
 	};
-	std::optional<TickCmd> tickCmd;
+	std::optional<CallbackCmd> tickCmd;
+	std::optional<CallbackCmd> hitCmd;
+	std::optional<CallbackCmd> steppedCmd;
 
 	// Display and the command controller are destroyed before the CLI
 	// listeners: clean up on QUIT instead of in the destructor.

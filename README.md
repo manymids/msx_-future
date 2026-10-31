@@ -83,7 +83,7 @@ Tcl のデバッガブルは `V9968 regs`、`V9968 VRAM`、`physical V9968 VRAM`
 
 ## AI 向けインタフェース（ARCL / MCP）
 
-[ARCL 共通仕様 v0.5](arcl_common_spec.md) の MCP サーバを openMSX 本体に組み込んでいます（P0〜P1）。
+[ARCL 共通仕様 v0.5](arcl_common_spec.md) の MCP サーバを openMSX 本体に組み込んでいます（P0〜P1 と L2）。
 AI が考えている間は機械が進まず、時間はフレーム単位で AI が進めます。
 
 ```bash
@@ -93,7 +93,7 @@ openmsx -mcp -mcp-layers L0,L1 -machine C-BIOS_V9968_JP
 | オプション | 内容 |
 |---|---|
 | `-mcp` | stdin/stdout で MCP（JSON-RPC、1 行 1 メッセージ）を受け付ける。openMSX 自身の出力は stderr へ回す |
-| `-mcp-layers <list>` | 公開するレイヤ（`L0,L1` / `0,1` / `all`）。Control は常に公開。既定は `L0`。無効なレイヤの tool は `tools/list` に出ず、呼んでもエラー |
+| `-mcp-layers <list>` | 公開するレイヤ（`L0,L1,L2` / `0,1,2` / `all`）。Control は常に公開。既定は `L0`。無効なレイヤの tool は `tools/list` に出ず、呼んでもエラー |
 | `-mcp-start stopped\|running` | 起動時の状態（既定 `stopped`：フレーム 0 で停止） |
 | `-mcp-root <dir>` | `arcl_screenshot` の `path` で保存できる場所（既定はカレントディレクトリ。絶対パスと `..` は拒否） |
 
@@ -109,6 +109,7 @@ Claude Code などの MCP クライアントには、例えば次のように登
 | Control | `arcl_run`（`frames`、L1 有効時は `text_match`）・`arcl_pause`・`arcl_resume`・`arcl_status`（`machine` = `"msx"`）・`arcl_reset`・`arcl_save_state`・`arcl_load_state` |
 | L0 | `arcl_screenshot`（`x`/`y`/`w`/`h` 切り出し、`scale` 整数倍・最近傍、`grid`、`path`/`inline`）・`arcl_key`・`arcl_type`・`arcl_mouse`・`arcl_joypad`・`arcl_clear_input`・`arcl_input_state`・`arcl_input_macro` |
 | L1 | `arcl_console_read`（SCREEN 0 の 40/80 桁・SCREEN 1 を VRAM から UTF-8 で、BIOS のカーソル位置付き）・`arcl_command`（入力 → プロンプト復帰まで実行 → 出力行） |
+| L2 | `arcl_registers`・`arcl_write_registers`（指定したものだけ）・`arcl_read_mem`/`arcl_write_mem`（`space` で `memory`・`VRAM`・`ioports` などのデバッガブルを指定）・`arcl_disasm`・`arcl_stack`・`arcl_breakpoint`（add/remove/clear/list、`type` = exec/read/write/access、`length`、`space` = memory/io）・`arcl_step`（`count`、`over` で CALL/RST/ブロック命令/HALT をまとめて実行） |
 
 - **時間**：量子は VDP のフレーム（垂直同期 1 回）。`arcl_run` はホストの最高速で進め、フレームの先頭で
   CPU ブレークにより正確に停止して応答します。すべての応答に `frame`（VDP のフレーム番号。リセットで 0、
@@ -120,15 +121,25 @@ Claude Code などの MCP クライアントには、例えば次のように登
 - **入力**：キーは名前（`A`、`RETURN`、`UP`、`SHIFT` など）か `row,bit`。記号はキー配列に依存するので
   `arcl_type` を使います。ジョイスティック・マウスは未接続ならそのポートに自動で接続します。押したままの入力は
   `arcl_input_state` で読み戻せ、人間のキー操作と同じキーマトリクスに合流します。
+- **デバッグ（L2）**：ブレークポイントと watchpoint の発火は命令単位で正確に止まります（フレーム境界まで待ちません）。
+  L2 が有効なときは `arcl_run` だけでなく機械を進めるすべての tool（`tap`・`arcl_type`・`arcl_command`・マクロ）が
+  発火で止まり、`stop_reason: "breakpoint"` と `break`（発火元の命令の PC と逆アセンブル、読み/書き、番地、値、
+  それを述べた一文）を返します。`arcl_run` の `until_break: false` で発火を無視して進めることもできます。
+  watchpoint が見るのは Z80 のアクセス（メモリと I/O ポート）だけで、VDP のコマンドエンジンや Geo3D による VRAM の
+  書き換えは対象外です。コードへの read watchpoint は命令フェッチでも発火します。I/O の番地は下位 8 ビットで報告します。
+  watchpoint が 1 つも無いときは openMSX 本来の高速経路のままです。ブレークポイントはステートのロードやリセットの後も
+  張り直されます。フレーム境界で止まった直後は CPU が HALT 中のことが多く、そのときの `arcl_step` は HALT の
+  1 サイクルになります（`arcl_registers` の `halted` で分かります）。
 - **マクロ**：`arcl_input_macro` の各ステップは `{"tool": ..., "args": ...}` で単体 tool と同じ引数です。
   上限は 256 ステップ・36000 フレーム。失敗したステップで止まり、`applied` に適用済みの数を返します（巻き戻しはしません）。
+  ブレークポイントで止まったステップでもそこで終わります。
 
 **再現できる範囲**（仕様 4.8）：同じステートを `arcl_load_state` し、同じフレームに同じ入力を与えて
 `arcl_run` / `tap` / `arcl_type` / `arcl_input_macro` で進めると、同じフレーム列になります（入力は openMSX の
 記録されるコマンドとして与えるため、リプレイ・巻き戻しにも載ります）。再現しないもの：`arcl_resume` で連続実行中に
 与えた入力の着弾時刻、ホストのキーボード・マウス・ジョイスティック、ホストの時計を使うデバイス。
 
-未実装（P2 以降）：L2（レジスタ・メモリ・逆アセンブル・ブレークポイント/watchpoint）、`arcl_snapshot`、
+未実装：`arcl_snapshot`、
 `arcl_audio_record`、L3、`arcl_rewind`/`arcl_speed`、`msx_*` 固有 tool。
 
 注意：C-BIOS は起動直後の数秒間に打たれたキーを取りこぼすことがあります（`type` を使った openMSX 単体でも同じ）。
@@ -228,7 +239,9 @@ python3 tests/arcl/test_arcl.py
 
 テスト用の MCP クライアント（`tests/arcl/mcp_client.py`）で openMSX を `-mcp` 付きで起動し、仕様 9 章の受入条件
 （`arcl_run` だけでプロンプトまで到達、save → 操作 → load → 同じ操作で画面が一致、連続実行中の撮影、
-切り出し + 拡大の寸法、押下状態の読み戻し）と、レイヤの制限、入力、マクロ、コンソール、`arcl_command` を検査します。
+切り出し + 拡大の寸法、押下状態の読み戻し）と、レイヤの制限、入力、マクロ、コンソール、`arcl_command`、
+L2（実行ブレークポイント、メモリ書き込み・I/O 読み出しの watchpoint と発火元の報告、ステップ実行とステップオーバー、
+メモリ・レジスタの読み書き、ロード後のブレークポイント）を検査します。
 コンソールの検査には小さなテスト用カートリッジ（`tests/arcl/shell.asm`、ビルド済み `shell.rom`）を使います。
 `xvfb-run` は stderr を stdout に混ぜて MCP の通信路を壊すため、ディスプレイが無い環境では Xvfb を直接起動します。
 

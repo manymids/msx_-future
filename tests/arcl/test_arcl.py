@@ -88,6 +88,9 @@ def main():
     names = [t['name'] for t in c.call('tools/list')['tools']]
     check('default layers: Control + L0 tools listed', 'arcl_run' in names and 'arcl_screenshot' in names)
     check('default layers: L1 tools not listed', 'arcl_console_read' not in names)
+    check('default layers: L2 tools not listed', 'arcl_registers' not in names)
+    s, e, _ = c.tool('arcl_run', {'frames': 5, 'until_break': True})
+    check('until_break refused without L2', e, s)
     s, e, _ = c.tool('arcl_console_read')
     check('L1 tool refused when L1 is disabled', e and 'not enabled' in s['error'], s)
     s, e, _ = c.tool('arcl_run', {'frames': 5, 'text_match': 'x'})
@@ -215,6 +218,92 @@ def main():
     check('pause: stopped', s['state'] == 'stopped', s)
     s, e, _ = c.tool('arcl_reset')
     check('reset: frame restarts', s['frame'] < 5, s)
+    c.close()
+
+    # --- L2 (debug): labels of shell.asm
+    DONE, ANSWER, CALL_PUTS = 0x4036, 0x4054, 0x4057
+    c = Client(['-machine', 'C-BIOS_MSX2+', '-mcp-layers', 'all', '-cart', ROM], a.openmsx, err)
+    names = [t['name'] for t in c.call('tools/list')['tools']]
+    check('L2 tools listed with -mcp-layers all',
+          all(n in names for n in ['arcl_registers', 'arcl_write_registers', 'arcl_read_mem',
+                                   'arcl_write_mem', 'arcl_disasm', 'arcl_stack',
+                                   'arcl_breakpoint', 'arcl_step']))
+    c.tool('arcl_run', {'frames': 500})
+    s, e, _ = c.tool('arcl_breakpoint', {'action': 'add', 'address': '0x4036'})
+    bp_exec = s['breakpoint']['id']
+    check('add exec breakpoint', not e and s['breakpoint']['type'] == 'exec', s)
+    s, e, _ = c.tool('arcl_type', {'text': 'AB\n'})
+    check('a hit stops arcl_type too (L2)', s['stop_reason'] == 'breakpoint' and
+          s['break']['pc'] == '4036' and s['break']['kind'] == 'exec', s)
+    s, e, _ = c.tool('arcl_registers')
+    check('registers at the breakpoint', s['registers']['pc'] == '4036' and s['instruction'].startswith('xor'), s)
+    check('not halted at the breakpoint', s['halted'] is False, s)
+    s, e, _ = c.tool('arcl_step')
+    check('step one instruction', s['registers']['pc'] == '4037' and s['steps'] == 1, s)
+    s, e, _ = c.tool('arcl_disasm', {'count': 3})
+    check('disasm from PC', s['lines'][0]['address'] == '4037' and s['lines'][0].get('pc') and
+          s['lines'][0]['text'].startswith('ld') and s['lines'][0]['bytes'] == '12', s)
+    s, e, _ = c.tool('arcl_read_mem', {'address': 'C000h', 'length': 2})
+    check('read_mem sees the typed line', s['hex'] == '4142', s)
+    s, e, _ = c.tool('arcl_breakpoint', {'action': 'remove', 'id': bp_exec})
+    s, e, _ = c.tool('arcl_breakpoint', {'action': 'add', 'address': ANSWER})
+    s, e, _ = c.tool('arcl_run', {'frames': 60})
+    check('run to the next breakpoint', s['stop_reason'] == 'breakpoint' and s['break']['pc'] == '4054', s)
+    s, e, _ = c.tool('arcl_step')
+    check('step to the call', s['registers']['pc'] == '%04X' % CALL_PUTS and s['instruction'].startswith('call'), s)
+    s, e, _ = c.tool('arcl_step', {'over': True})
+    check('step over the call', s['registers']['pc'] == '%04X' % (CALL_PUTS + 3) and
+          s['stop_reason'] == 'stepped_over', s)
+    s, e, _ = c.tool('arcl_stack', {'count': 2})
+    check('stack', len(s['words']) == 2 and s['sp'] == s['words'][0]['address'], s)
+    s, e, _ = c.tool('arcl_breakpoint', {'action': 'clear'})
+    check('clear breakpoints', s['breakpoints'] == [], s)
+    c.tool('arcl_run', {'frames': 30})  # back to the prompt (C-BIOS drops keys typed while printing)
+
+    # watchpoints: memory write, with the writer and the value
+    s, e, _ = c.tool('arcl_breakpoint', {'action': 'add', 'type': 'write', 'address': '0xC000', 'length': 4})
+    s, e, _ = c.tool('arcl_input_macro', {'steps': [
+        {'tool': 'arcl_type', 'args': {'text': 'Z'}}, {'tool': 'arcl_run', 'args': {'frames': 30}}]})
+    check('a hit ends the macro', s.get('stop_reason') == 'breakpoint' and s['applied'] == len(s['steps']), s)
+    b = s.get('break', {})
+    check('write watchpoint: value, address and writer', s['stop_reason'] == 'breakpoint' and
+          b.get('value') == '5A' and b.get('address') == 'C000' and b.get('pc') == '4032' and
+          b.get('instruction', '').startswith('ld') and 'write of 5A' in b.get('description', ''), s)
+    s, e, _ = c.tool('arcl_run', {'frames': 30, 'until_break': False})
+    check('until_break false ignores hits', s['stop_reason'] == 'frames', s)
+    c.tool('arcl_breakpoint', {'action': 'clear'})
+    # I/O watchpoint: the BIOS reads the keyboard row (port A9h) every interrupt
+    s, e, _ = c.tool('arcl_breakpoint', {'action': 'add', 'type': 'read', 'space': 'io', 'address': '0xA9'})
+    s, e, _ = c.tool('arcl_run', {'frames': 10})
+    b = s.get('break', {})
+    check('I/O read watchpoint', s['stop_reason'] == 'breakpoint' and b.get('space') == 'io' and
+          b.get('address') == 'A9' and 'read of' in b.get('description', ''), s)
+    check('a hit stops within the frame', s['frames_used'] <= 1, s)
+    c.tool('arcl_breakpoint', {'action': 'clear'})
+
+    # memory / registers write
+    s, e, _ = c.tool('arcl_write_mem', {'address': 0xC100, 'data': '11 22 33'})
+    s, e, _ = c.tool('arcl_read_mem', {'address': 0xC100, 'length': 3})
+    check('write_mem / read_mem', s['hex'] == '112233', s)
+    s, e, _ = c.tool('arcl_write_mem', {'address': 0, 'data': [1], 'space': 'VRAM'})
+    s, e, _ = c.tool('arcl_read_mem', {'address': 0, 'length': 1, 'space': 'VRAM'})
+    check('other spaces (VRAM)', s['hex'] == '01', s)
+    s, e, _ = c.tool('arcl_read_mem', {'address': 0, 'space': 'nosuch'})
+    check('unknown space refused', e, s)
+    s, e, _ = c.tool('arcl_write_registers', {'registers': {'bc': '0x1234', 'a': 0x56}})
+    check('write_registers', s['registers']['bc'] == '1234' and s['registers']['af'].startswith('56'), s)
+    s, e, _ = c.tool('arcl_write_registers', {'registers': {'a': 0x56, 'xyz': 1}})
+    check('unknown register refused, nothing written', e, s)
+
+    # breakpoints survive a state load
+    s, e, _ = c.tool('arcl_save_state', {'name': 'arcltest'})
+    s, e, _ = c.tool('arcl_breakpoint', {'action': 'add', 'address': DONE})
+    c.tool('arcl_load_state', {'name': 'arcltest'})
+    s, e, _ = c.tool('arcl_type', {'text': 'Q\n'})
+    check('breakpoint still active after load_state', s['stop_reason'] == 'breakpoint' and
+          s['break']['pc'] == '4036', s)
+    s, e, _ = c.tool('arcl_status')
+    check('status has the last break', s['last_break']['pc'] == '4036', s)
     c.close()
 
     savestate = os.path.expanduser('~/.openMSX/savestates/arcltest.oms')

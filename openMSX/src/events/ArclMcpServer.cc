@@ -9,6 +9,8 @@
 #include "GlobalCommandController.hh"
 #include "HardwareConfig.hh"
 #include "Keyboard.hh"
+#include "CPURegs.hh"
+#include "MSXCPU.hh"
 #include "MSXCPUInterface.hh"
 #include "MSXException.hh"
 #include "MSXJoystick.hh"
@@ -60,20 +62,21 @@ ArclMcpServer::Config& ArclMcpServer::config()
 
 // --- construction / transport ---------------------------------------------
 
-ArclMcpServer::TickCmd::TickCmd(CommandController& controller, ArclMcpServer& server_)
-	: Command(controller, "__arcl_tick")
-	, server(server_)
+ArclMcpServer::CallbackCmd::CallbackCmd(CommandController& controller, std::string_view name,
+                                        std::function<void(std::span<const TclObject>)> func_)
+	: Command(controller, name)
+	, func(std::move(func_))
 {
 }
 
-void ArclMcpServer::TickCmd::execute(std::span<const TclObject> /*tokens*/, TclObject& /*result*/)
+void ArclMcpServer::CallbackCmd::execute(std::span<const TclObject> tokens, TclObject& /*result*/)
 {
-	server.tick();
+	func(tokens);
 }
 
-std::string ArclMcpServer::TickCmd::help(std::span<const TclObject> /*tokens*/) const
+std::string ArclMcpServer::CallbackCmd::help(std::span<const TclObject> /*tokens*/) const
 {
-	return "Internal: frame tick of the ARCL MCP server.";
+	return "Internal command of the ARCL MCP server.";
 }
 
 ArclMcpServer::ArclMcpServer(Reactor& reactor_)
@@ -111,7 +114,12 @@ ArclMcpServer::ArclMcpServer(Reactor& reactor_)
 	}
 	flush();
 
-	tickCmd.emplace(reactor.getGlobalCommandController(), *this);
+	auto& gcc = reactor.getGlobalCommandController();
+	tickCmd.emplace(gcc, "__arcl_tick", [this](std::span<const TclObject>) { tick(); });
+	hitCmd.emplace(gcc, "__arcl_hit", [this](std::span<const TclObject> t) { onHit(t); });
+	steppedCmd.emplace(gcc, "__arcl_stepped", [this](std::span<const TclObject>) {
+		execute("\x01stepped"); // continue in the main loop
+	});
 	registerTools();
 	reactor.getEventDistributor().registerEventListener(EventType::QUIT, quitListener);
 }
@@ -131,6 +139,8 @@ void ArclMcpServer::shutdown()
 		renderAllRequested = false;
 	}
 	tickCmd.reset();
+	hitCmd.reset();
+	steppedCmd.reset();
 	wait.reset();
 	queue.clear();
 }
@@ -142,7 +152,9 @@ ArclMcpServer::~ArclMcpServer()
 	if (!isShutdown) {
 		// Should not happen (QUIT comes first). The command controller may
 		// already be gone: forget the command instead of unregistering it.
-		new (&tickCmd) std::optional<TickCmd>();
+		new (&tickCmd) std::optional<CallbackCmd>();
+		new (&hitCmd) std::optional<CallbackCmd>();
+		new (&steppedCmd) std::optional<CallbackCmd>();
 	}
 	if (mcpFd >= 0) ::close(mcpFd);
 }
@@ -254,6 +266,11 @@ void ArclMcpServer::handleCommand(const std::string& command)
 		try { tcl("exit"); } catch (...) {}
 		return;
 	}
+	if (command == "\x01stepped") {
+		onStepped();
+		processQueue();
+		return;
+	}
 	if (command == "\x01stopped") {
 		finishWait();
 		processQueue();
@@ -265,7 +282,7 @@ void ArclMcpServer::handleCommand(const std::string& command)
 
 void ArclMcpServer::processQueue()
 {
-	while (initialized && !wait && !queue.empty()) {
+	while (initialized && !wait && !stepCont && !queue.empty()) {
 		std::string line = std::move(queue.front());
 		queue.pop_front();
 		handleMessage(line);
@@ -428,8 +445,11 @@ bool ArclMcpServer::layerEnabled(int layer) const
 // --- time control -----------------------------------------------------------
 
 void ArclMcpServer::runFrames(int maxFrames, std::function<std::optional<std::string>()> pred,
-                              std::function<void(const std::string& reason, int used)> done)
+                              std::function<void(const std::string& reason, int used)> done,
+                              bool untilBreak)
 {
+	bool ignoreHits = forceIgnoreHits;
+	forceIgnoreHits = false;
 	if (!board() || !vdp()) throw ArclError("no machine");
 	if (pred) {
 		if (auto r = pred()) { done(*r, 0); return; }
@@ -441,6 +461,7 @@ void ArclMcpServer::runFrames(int maxFrames, std::function<std::optional<std::st
 	wait->startFrame = 0; // counts ticks (frame starts passed)
 	wait->pred = std::move(pred);
 	wait->done = std::move(done);
+	wait->untilBreak = untilBreak || (layerEnabled(2) && !ignoreHits);
 	waitFinished = false;
 	wait->prevThrottle = tcl("set throttle");
 	tcl("set throttle off");
@@ -519,9 +540,12 @@ void ArclMcpServer::registerTools()
 	add("arcl_run", LAYER_CONTROL, "Control",
 	    "Advances the machine by 'frames' VDP frames (default 1) at host speed and stops "
 	    "exactly at a frame start; returns stop_reason and frames_used. With L1, "
-	    "'text_match' stops earlier when the text appears on the text screen. "
-	    "Synchronous: the reply comes when the machine has stopped.",
-	    R"J({"type":"object","properties":{"frames":{"type":"integer","minimum":0,"description":"frames to run (maximum when a stop condition is given)"},"text_match":{"type":"string","description":"L1: stop when this text is on the console"}}})J",
+	    "'text_match' stops earlier when the text appears on the text screen. With L2, "
+	    "a breakpoint / watchpoint hit stops it at once (instruction exact) with "
+	    "stop_reason 'breakpoint' and a 'break' report; 'until_break' (default true "
+	    "with L2) false ignores hits. Synchronous: the reply comes when the machine "
+	    "has stopped.",
+	    R"J({"type":"object","properties":{"frames":{"type":"integer","minimum":0,"description":"frames to run (maximum when a stop condition is given)"},"text_match":{"type":"string","description":"L1: stop when this text is on the console"},"until_break":{"type":"boolean","description":"L2: stop at breakpoint / watchpoint hits (default true with L2)"}}})J",
 	    [this](const Json& a, Reply r) { toolRun(a, std::move(r)); });
 	add("arcl_pause", LAYER_CONTROL, "Control",
 	    "Stops the machine now (CPU break). Use it to think while continuously running.",
@@ -551,6 +575,7 @@ void ArclMcpServer::registerTools()
 		    bool stopped = isStopped();
 		    tcl("reset");
 		    if (stopped) breakNow();
+		    reinstallBreakpoints();
 		    r(withCommon(Json::object()), false);
 	    });
 	add("arcl_save_state", LAYER_CONTROL, "Control",
@@ -584,6 +609,7 @@ void ArclMcpServer::registerTools()
 		    tcl(cmd.getString());
 		    heldKeys.clear(); // the restored keyboard matrix is the saved one
 		    if (stopped) breakNow();
+		    reinstallBreakpoints(); // the debugger state belongs to the old machine
 		    Json res = Json::object();
 		    res["name"] = name;
 		    r(withCommon(res), false);
@@ -642,7 +668,9 @@ void ArclMcpServer::registerTools()
 	    "arguments as the single tools (arcl_key, arcl_type, arcl_mouse, arcl_joypad, "
 	    "arcl_clear_input, arcl_run, arcl_screenshot, arcl_input_state, "
 	    "arcl_console_read). Stops at the first failing step and reports how many "
-	    "were applied (nothing is rolled back). Limits: 256 steps, 36000 frames.",
+	    "were applied (nothing is rolled back); a step that stops at a breakpoint / "
+	    "watchpoint (L2) also ends it (stop_reason 'breakpoint'). Limits: 256 steps, "
+	    "36000 frames.",
 	    R"J({"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"args":{"type":"object"}},"required":["tool"]}}},"required":["steps"]})J",
 	    [this](const Json& a, Reply r) { toolInputMacro(a, std::move(r)); });
 
@@ -660,6 +688,56 @@ void ArclMcpServer::registerTools()
 	    "given. Same as arcl_type + arcl_run(text) + arcl_console_read.",
 	    R"J({"type":"object","properties":{"command":{"type":"string"},"prompt":{"type":"string"},"max_frames":{"type":"integer","minimum":1}},"required":["command"]})J",
 	    [this](const Json& a, Reply r) { toolCommand(a, std::move(r)); });
+
+	// L2
+	add("arcl_registers", 2, "Observation",
+	    "Z80 registers (AF BC DE HL, the alternate set, IX IY SP PC I R IM IFF) as hex, the "
+	    "decoded flags and the instruction at PC.",
+	    R"J({"type":"object","properties":{}})J",
+	    [this](const Json&, Reply r) { toolRegisters(std::move(r)); });
+	add("arcl_write_registers", 2, "Action",
+	    "Writes the given registers only (others unchanged): e.g. {\"registers\": "
+	    "{\"pc\": \"0x4000\", \"a\": 5}}. Names as in arcl_registers plus 8-bit ones "
+	    "(a f b c d e h l, ixh ixl iyh iyl).",
+	    R"J({"type":"object","properties":{"registers":{"type":"object"}},"required":["registers"]})J",
+	    [this](const Json& a, Reply r) { toolWriteRegisters(a, std::move(r)); });
+	add("arcl_read_mem", 2, "Observation",
+	    "Reads 'length' bytes (max 4096) at 'address' (number or hex string). 'space' is "
+	    "an openMSX debuggable: 'memory' (default, what the Z80 sees with the current "
+	    "slot selection), 'VRAM', 'physical VRAM', 'ioports', 'slotted memory', ... "
+	    "Returns hex and a 16-bytes-per-line dump.",
+	    R"J({"type":"object","properties":{"address":{"type":["integer","string"]},"length":{"type":"integer","minimum":1,"maximum":4096},"space":{"type":"string"}},"required":["address"]})J",
+	    [this](const Json& a, Reply r) { toolReadMem(a, std::move(r)); });
+	add("arcl_write_mem", 2, "Action",
+	    "Writes bytes at 'address': 'data' is a hex string (\"3E 01 C9\") or a list of "
+	    "numbers. 'space' as in arcl_read_mem (default 'memory'; ROM areas ignore writes).",
+	    R"J({"type":"object","properties":{"address":{"type":["integer","string"]},"data":{"type":["string","array"]},"space":{"type":"string"}},"required":["address","data"]})J",
+	    [this](const Json& a, Reply r) { toolWriteMem(a, std::move(r)); });
+	add("arcl_disasm", 2, "Observation",
+	    "Disassembles 'count' (default 16, max 256) Z80 instructions from 'address' "
+	    "(default PC), as the CPU sees memory now.",
+	    R"J({"type":"object","properties":{"address":{"type":["integer","string"]},"count":{"type":"integer","minimum":1,"maximum":256}}})J",
+	    [this](const Json& a, Reply r) { toolDisasm(a, std::move(r)); });
+	add("arcl_stack", 2, "Observation",
+	    "SP and the 'count' (default 8, max 64) 16-bit words on the stack.",
+	    R"J({"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":64}}})J",
+	    [this](const Json& a, Reply r) { toolStack(a, std::move(r)); });
+	add("arcl_breakpoint", 2, "Action",
+	    "Breakpoints and watchpoints: action add / remove / clear / list. type exec "
+	    "(default) / read / write / access, 'address' and 'length' (default 1) give the "
+	    "range, 'space' memory (default) or io (I/O ports, read/write/access). A hit "
+	    "stops arcl_run at once with a report: PC of the instruction, read or write, "
+	    "address, value. Watchpoints see the Z80's accesses only (not the VDP command "
+	    "engine or Geo3D writing VRAM); a read watchpoint on code also fires on "
+	    "instruction fetches.",
+	    R"J({"type":"object","properties":{"action":{"type":"string","enum":["add","remove","clear","list"]},"type":{"type":"string","enum":["exec","read","write","access"]},"address":{"type":["integer","string"]},"length":{"type":"integer","minimum":1,"maximum":65536},"space":{"type":"string","enum":["memory","io"]},"id":{"type":"integer"}},"required":["action"]})J",
+	    [this](const Json& a, Reply r) { toolBreakpoint(a, std::move(r)); });
+	add("arcl_step", 2, "Action",
+	    "Executes 'count' (default 1, max 1000) Z80 instructions and stops. 'over' true "
+	    "runs a CALL / RST / block instruction / HALT to its end as one step (at most "
+	    "'max_frames', default 600). Returns the registers after the step.",
+	    R"J({"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":1000},"over":{"type":"boolean"},"max_frames":{"type":"integer","minimum":1}}})J",
+	    [this](const Json& a, Reply r) { toolStep(a, std::move(r)); });
 }
 
 Json ArclMcpServer::toolList() const
@@ -672,6 +750,9 @@ Json ArclMcpServer::toolList() const
 		std::string desc = t.description;
 		if (t.name == "arcl_run" && !layerEnabled(1)) {
 			desc += " (text_match needs L1, which is not enabled.)";
+		}
+		if (t.name == "arcl_run" && !layerEnabled(2)) {
+			desc += " (until_break needs L2, which is not enabled.)";
 		}
 		d["description"] = desc;
 		d["inputSchema"] = t.inputSchema;
@@ -696,6 +777,9 @@ void ArclMcpServer::callTool(const std::string& name, const Json& args, Reply re
 	}
 	try {
 		it->handler(args, [this, reply](Json result, bool isError) {
+			if (result["stop_reason"].getString() == "breakpoint" && !result.has("break")) {
+				result["break"] = lastHit;
+			}
 			reply(withCommon(std::move(result)), isError);
 		});
 	} catch (std::exception& e) {
@@ -727,12 +811,19 @@ void ArclMcpServer::toolRun(const Json& args, Reply reply)
 			return std::nullopt;
 		};
 	}
+	bool untilBreak = layerEnabled(2);
+	if (args.has("until_break")) {
+		untilBreak = args["until_break"].getBool(false);
+		if (untilBreak && !layerEnabled(2)) throw ArclError("until_break needs layer L2 (-mcp-layers)");
+	}
+	forceIgnoreHits = !untilBreak;
 	runFrames(frames, std::move(pred), [this, reply](const std::string& reason, int used) {
 		Json r = Json::object();
 		r["stop_reason"] = reason;
 		r["frames_used"] = used;
+		if (reason == "breakpoint") r["break"] = lastHit;
 		reply(r, false);
-	});
+	}, untilBreak);
 }
 
 void ArclMcpServer::toolStatus(Reply reply)
@@ -753,6 +844,10 @@ void ArclMcpServer::toolStatus(Reply reply)
 	}
 	try { r["video_source"] = tcl("set videosource"); } catch (...) {}
 	try { r["throttle"] = tcl("set throttle"); } catch (...) {}
+	if (layerEnabled(2)) {
+		r["breakpoints"] = int64_t(breakpoints.size());
+		if (!lastHit.isNull()) r["last_break"] = lastHit;
+	}
 	Json lay = Json::array();
 	lay.push("Control");
 	for (int l : layers) lay.push("L" + std::to_string(l));
@@ -1026,8 +1121,12 @@ void ArclMcpServer::toolType(const Json& args, Reply reply)
 			r["characters"] = chars;
 			r["stop_reason"] = reason;
 			r["frames_used"] = used;
-			if (reason != "typed") r["warning"] = "typing is not finished (max_frames reached)";
-			reply(r, reason != "typed");
+			if (reason == "breakpoint") {
+				r["warning"] = "stopped at a breakpoint; the rest is typed when the machine runs on";
+			} else if (reason != "typed") {
+				r["warning"] = "typing is not finished (max_frames reached)";
+			}
+			reply(r, reason == "frames");
 		});
 }
 
@@ -1294,7 +1393,20 @@ void ArclMcpServer::toolInputMacro(const Json& args, Reply reply)
 				res.obj().erase("_images");
 			}
 			res["tool"] = tool;
+			bool hit = res["stop_reason"].getString() == "breakpoint";
 			st->results.push(res);
+			if (hit && !isError) {
+				// a breakpoint / watchpoint hit ends the timeline here
+				Json r = Json::object();
+				r["applied"] = int64_t(i + 1);
+				r["steps"] = st->results;
+				r["frames_used"] = st->framesUsed;
+				r["stop_reason"] = "breakpoint";
+				r["break"] = res["break"];
+				if (!st->images.getArray().empty()) r["_images"] = st->images;
+				st->reply(r, false);
+				return;
+			}
 			if (isError) {
 				Json r = Json::object();
 				r["applied"] = int64_t(i);
@@ -1556,6 +1668,499 @@ void ArclMcpServer::toolCommand(const Json& args, Reply reply)
 			if (!ok) r["error"] = "the prompt did not come back within max_frames";
 			reply(r, !ok);
 		});
+}
+
+
+// --- L2 ---------------------------------------------------------------------
+
+TclObject ArclMcpServer::tclObj(std::string_view cmd)
+{
+	try {
+		return reactor.getGlobalCommandController().executeCommand(std::string(cmd));
+	} catch (CommandException& e) {
+		throw ArclError(e.getMessage());
+	}
+}
+
+static int parseAddress(const Json& j, const char* what)
+{
+	if (j.isNumber()) return int(j.getInt());
+	std::string s = j.getString();
+	if (s.empty()) throw ArclError(std::string(what) + ": give a number or a hex string");
+	int base = 0;
+	if (s[0] == '#' || s[0] == '$') { s = s.substr(1); base = 16; }
+	else if (s.back() == 'h' || s.back() == 'H') { s.pop_back(); base = 16; }
+	try {
+		size_t pos = 0;
+		long v = std::stol(s, &pos, base);
+		if (pos != s.size()) throw std::invalid_argument("");
+		return int(v);
+	} catch (...) {
+		throw ArclError(std::string(what) + ": cannot parse '" + j.getString() + "'");
+	}
+}
+
+static std::string hex(unsigned v, int digits)
+{
+	char buf[16];
+	snprintf(buf, sizeof(buf), "%0*X", digits, v);
+	return buf;
+}
+
+std::string ArclMcpServer::disasmAt(int address)
+{
+	auto& interp = reactor.getInterpreter();
+	auto l = tclObj("debug disasm " + std::to_string(address & 0xFFFF));
+	std::string text(l.getListIndex(interp, 0).getString());
+	while (!text.empty() && text.back() == ' ') text.pop_back();
+	return text;
+}
+
+void ArclMcpServer::onHit(std::span<const TclObject> tokens)
+{
+	// inside the emulation, during the instruction that hit
+	if (tokens.size() < 4) return;
+	std::string id(tokens[1].getString());
+	std::string kind(tokens[2].getString());
+	std::string space(tokens[3].getString());
+	Json h = Json::object();
+	int pc = 0;
+	try { pc = std::stoi(tcl("reg pc")); } catch (...) {}
+	h["pc"] = hex(unsigned(pc), 4);
+	std::string instr;
+	try { instr = disasmAt(pc); } catch (...) {}
+	h["instruction"] = instr;
+	h["kind"] = kind;
+	h["frame"] = frame();
+	std::string desc;
+	if (kind == "exec") {
+		h["address"] = hex(unsigned(pc), 4);
+		desc = "execution reached " + hex(unsigned(pc), 4) + "h (" + instr + ")";
+	} else {
+		int addr = -1, value = -1;
+		try { addr = std::stoi(tcl("set ::wp_last_address")); } catch (...) {}
+		if (space == "io" && addr >= 0) addr &= 0xFF; // (the high byte is B or A)
+		if (kind == "write") {
+			try { value = std::stoi(tcl("set ::wp_last_value")); } catch (...) {}
+		} else if (addr >= 0) {
+			// a read: the value as it is (peek, without side effects)
+			try {
+				value = std::stoi(tcl((space == "io" ? "debug read ioports " : "debug read memory ")
+				                      + std::to_string(addr)));
+			} catch (...) {}
+		}
+		bool io = (space == "io");
+		h["space"] = space;
+		h["address"] = hex(unsigned(std::max(addr, 0)), io ? 2 : 4);
+		h["size"] = 1;
+		if (value >= 0) h["value"] = hex(unsigned(value), 2);
+		desc = std::string(kind == "write" ? "write of " : "read of ") +
+		       (value >= 0 ? hex(unsigned(value), 2) + "h" : std::string("a byte")) +
+		       " (1 byte) " + (kind == "write" ? "to " : "from ") +
+		       (io ? "I/O port " : "memory ") + hex(unsigned(std::max(addr, 0)), io ? 2 : 4) +
+		       "h by the instruction at " + hex(unsigned(pc), 4) + "h (" + instr + ")";
+	}
+	h["description"] = desc;
+	if (id == "tmp") {
+		h["breakpoint"] = "step-over";
+	} else {
+		int n = std::atoi(id.c_str());
+		h["breakpoint"] = n;
+		if (auto it = breakpoints.find(n); it != breakpoints.end()) ++it->second.hits;
+	}
+
+	if (wait && !waitFinished) {
+		if (!wait->untilBreak && id != "tmp") return; // run ignores hits
+		lastHit = h;
+		stopReason = "breakpoint";
+		waitFinished = true;
+		try { tcl("after cancel " + wait->afterId); } catch (...) {}
+		breakNow();
+		try {
+			tcl("set throttle " + (wait->prevThrottle.empty() ? std::string("on") : wait->prevThrottle));
+		} catch (...) {}
+		execute("\x01stopped");
+		return;
+	}
+	if (id == "tmp") return;
+	// running continuously (or a step): stop like a normal breakpoint
+	lastHit = h;
+	breakNow();
+}
+
+void ArclMcpServer::onStepped()
+{
+	if (!stepCont) return;
+	auto k = std::move(stepCont);
+	stepCont = nullptr;
+	k();
+}
+
+void ArclMcpServer::installBreakpoint(Breakpoint& bp)
+{
+	auto cmdFor = [&](const char* kind) {
+		return makeTclList("__arcl_hit", bp.id, kind, bp.space);
+	};
+	auto addWp = [&](const char* wpType, const char* kind) {
+		auto region = makeTclList(bp.address, bp.address + bp.length - 1);
+		auto cmd = makeTclList("debug", "watchpoint", "create", "-type", wpType,
+		                       "-address", region, "-command", cmdFor(kind));
+		bp.osIds.emplace_back(tclObj(cmd.getString()).getString());
+	};
+	bool io = (bp.space == "io");
+	if (bp.type == "exec") {
+		for (int i = 0; i < bp.length; ++i) {
+			auto cmd = makeTclList("debug", "breakpoint", "create", "-address",
+			                       (bp.address + i) & 0xFFFF, "-command", cmdFor("exec"));
+			bp.osIds.emplace_back(tclObj(cmd.getString()).getString());
+		}
+	}
+	if (bp.type == "read" || bp.type == "access") addWp(io ? "read_io" : "read_mem", "read");
+	if (bp.type == "write" || bp.type == "access") addWp(io ? "write_io" : "write_mem", "write");
+}
+
+void ArclMcpServer::uninstallBreakpoint(Breakpoint& bp)
+{
+	for (const auto& os : bp.osIds) {
+		bool isBp = os.starts_with("bp");
+		try {
+			tcl(std::string("debug ") + (isBp ? "breakpoint" : "watchpoint") + " remove " + os);
+		} catch (...) {}
+	}
+	bp.osIds.clear();
+}
+
+void ArclMcpServer::reinstallBreakpoints()
+{
+	for (auto& [id, bp] : breakpoints) {
+		uninstallBreakpoint(bp);
+		try { installBreakpoint(bp); } catch (...) {}
+	}
+}
+
+Json ArclMcpServer::breakpointJson(const Breakpoint& bp) const
+{
+	Json j = Json::object();
+	j["id"] = bp.id;
+	j["type"] = bp.type;
+	j["space"] = bp.space;
+	j["address"] = hex(unsigned(bp.address), bp.space == "io" ? 2 : 4);
+	j["length"] = bp.length;
+	j["hits"] = bp.hits;
+	return j;
+}
+
+void ArclMcpServer::toolBreakpoint(const Json& args, Reply reply)
+{
+	const auto& action = args["action"].getString();
+	Json r = Json::object();
+	if (action == "add") {
+		Breakpoint bp;
+		bp.type = args.has("type") ? args["type"].getString() : "exec";
+		bp.space = args.has("space") ? args["space"].getString() : "memory";
+		if (bp.type != "exec" && bp.type != "read" && bp.type != "write" && bp.type != "access") {
+			throw ArclError("type: exec, read, write or access");
+		}
+		if (bp.space != "memory" && bp.space != "io") throw ArclError("space: memory or io");
+		if (bp.type == "exec" && bp.space == "io") throw ArclError("exec breakpoints are for memory");
+		if (!args.has("address")) throw ArclError("address is required");
+		bp.address = parseAddress(args["address"], "address");
+		bp.length = int(args["length"].getInt(1));
+		int limit = (bp.space == "io") ? 0x100 : 0x10000;
+		if (bp.address < 0 || bp.address >= limit) throw ArclError("address out of range");
+		if (bp.length < 1 || bp.address + bp.length > limit) throw ArclError("length goes past the end of the space");
+		if (bp.type == "exec" && bp.length > 64) throw ArclError("exec: length at most 64");
+		bp.id = nextBpId++;
+		installBreakpoint(bp);
+		r["breakpoint"] = breakpointJson(bp);
+		breakpoints[bp.id] = std::move(bp);
+	} else if (action == "remove") {
+		int id = int(args["id"].getInt(-1));
+		auto it = breakpoints.find(id);
+		if (it == breakpoints.end()) throw ArclError("no breakpoint with id " + std::to_string(id));
+		uninstallBreakpoint(it->second);
+		r["removed"] = id;
+		breakpoints.erase(it);
+	} else if (action == "clear") {
+		for (auto& [id, bp] : breakpoints) uninstallBreakpoint(bp);
+		r["removed"] = int64_t(breakpoints.size());
+		breakpoints.clear();
+	} else if (action != "list") {
+		throw ArclError("action: add, remove, clear or list");
+	}
+	Json list = Json::array();
+	for (const auto& [id, bp] : breakpoints) list.push(breakpointJson(bp));
+	r["breakpoints"] = list;
+	if (!lastHit.isNull()) r["last_break"] = lastHit;
+	reply(r, false);
+}
+
+static constexpr std::array<const char*, 12> WORD_REGS = {
+	"AF", "BC", "DE", "HL", "AF2", "BC2", "DE2", "HL2", "IX", "IY", "SP", "PC"};
+
+void ArclMcpServer::toolRegisters(Reply reply)
+{
+	Json r = Json::object();
+	Json regs = Json::object();
+	for (const char* n : WORD_REGS) {
+		std::string lower(n);
+		for (auto& c : lower) c = char(tolower(c));
+		regs[lower] = hex(unsigned(std::stoi(tcl(std::string("reg ") + n))), 4);
+	}
+	for (const char* n : {"I", "R", "IM", "IFF"}) {
+		std::string lower(n);
+		for (auto& c : lower) c = char(tolower(c));
+		regs[lower] = hex(unsigned(std::stoi(tcl(std::string("reg ") + n))), 2);
+	}
+	r["registers"] = regs;
+	int f = std::stoi(tcl("reg F"));
+	std::string flags;
+	static constexpr std::array<std::pair<int, char>, 8> bits = {{
+		{7, 'S'}, {6, 'Z'}, {5, 'y'}, {4, 'H'}, {3, 'x'}, {2, 'P'}, {1, 'N'}, {0, 'C'}}};
+	for (auto [b, ch] : bits) flags += (f & (1 << b)) ? ch : '-';
+	r["flags"] = flags; // S Z y H x P/V N C (y/x: undocumented bits 5/3)
+	int pc = std::stoi(tcl("reg PC"));
+	r["instruction"] = disasmAt(pc);
+	r["cpu_break"] = MSXCPUInterface::isBreaked();
+	if (auto* b = board()) {
+		// in HALT a step is one halt cycle, until an interrupt comes
+		r["halted"] = bool(b->getCPU().getRegisters().getHALT());
+	}
+	reply(r, false);
+}
+
+void ArclMcpServer::toolWriteRegisters(const Json& args, Reply reply)
+{
+	static const std::set<std::string> words = {
+		"AF", "BC", "DE", "HL", "AF2", "BC2", "DE2", "HL2", "IX", "IY", "SP", "PC"};
+	static const std::set<std::string> bytes = {
+		"A", "F", "B", "C", "D", "E", "H", "L", "A2", "F2", "B2", "C2", "D2", "E2", "H2", "L2",
+		"IXH", "IXL", "IYH", "IYL", "I", "R", "IM", "IFF"};
+	const auto& regs = args["registers"].getObject();
+	if (regs.empty()) throw ArclError("registers: give at least one, e.g. {\"pc\": \"0x4000\"}");
+	// validate all first, then write (nothing is written on an error)
+	std::vector<std::pair<std::string, int>> todo;
+	for (const auto& [k, v] : regs) {
+		std::string n = k;
+		for (auto& c : n) c = char(toupper(static_cast<unsigned char>(c)));
+		if (n == "AF'" ) n = "AF2";
+		int value = parseAddress(v, k.c_str());
+		int max = words.contains(n) ? 0xFFFF : bytes.contains(n) ? 0xFF : -1;
+		if (max < 0) throw ArclError("unknown register '" + k + "'");
+		if (n == "IM") max = 2;
+		if (value < 0 || value > max) throw ArclError(k + ": out of range");
+		todo.emplace_back(n, value);
+	}
+	Json written = Json::object();
+	for (const auto& [n, v] : todo) {
+		tcl("reg " + n + " " + std::to_string(v));
+		written[n] = hex(unsigned(v), v > 0xFF ? 4 : 2);
+	}
+	toolRegisters([reply, written](Json r, bool e) {
+		r["written"] = written;
+		reply(r, e);
+	});
+}
+
+void ArclMcpServer::toolReadMem(const Json& args, Reply reply)
+{
+	std::string space = args.has("space") ? args["space"].getString() : "memory";
+	auto list = tclObj("debug list");
+	auto& interp = reactor.getInterpreter();
+	bool found = false;
+	for (unsigned i = 0; i < list.getListLength(interp); ++i) {
+		if (list.getListIndex(interp, i).getString() == space) { found = true; break; }
+	}
+	if (!found) throw ArclError("unknown space '" + space + "' (see 'debug list' names, e.g. memory, VRAM)");
+	unsigned size = unsigned(std::stoul(tclObj(makeTclList("debug", "size", space).getString()).getString().data()));
+	int address = parseAddress(args["address"], "address");
+	int length = int(args["length"].getInt(256));
+	if (length < 1 || length > 4096) throw ArclError("length: 1..4096");
+	if (address < 0 || unsigned(address) >= size) throw ArclError("address outside the space (size " + std::to_string(size) + ")");
+	std::vector<uint8_t> data;
+	unsigned a = unsigned(address);
+	int left = length;
+	while (left > 0) {
+		unsigned n = std::min<unsigned>(unsigned(left), size - a);
+		auto blk = tclObj(makeTclList("debug", "read_block", space, a, n).getString());
+		auto bin = blk.getBinary(interp);
+		data.insert(data.end(), bin.begin(), bin.end());
+		left -= int(n);
+		a = (a + n) % size;
+	}
+	std::string hexs;
+	Json dump = Json::array();
+	int width = size > 0x10000 ? 5 : 4;
+	for (size_t i = 0; i < data.size(); i += 16) {
+		std::string line = hex((unsigned(address) + unsigned(i)) % size, width) + ":";
+		std::string ascii;
+		for (size_t j = i; j < std::min(data.size(), i + 16); ++j) {
+			line += " " + hex(data[j], 2);
+			ascii += (data[j] >= 0x20 && data[j] < 0x7F) ? char(data[j]) : '.';
+		}
+		dump.push(line + "  " + ascii);
+	}
+	for (auto b : data) hexs += hex(b, 2);
+	Json r = Json::object();
+	r["space"] = space;
+	r["address"] = hex(unsigned(address), width);
+	r["length"] = int64_t(data.size());
+	r["hex"] = hexs;
+	r["dump"] = dump;
+	reply(r, false);
+}
+
+void ArclMcpServer::toolWriteMem(const Json& args, Reply reply)
+{
+	std::string space = args.has("space") ? args["space"].getString() : "memory";
+	int address = parseAddress(args["address"], "address");
+	std::vector<uint8_t> data;
+	const auto& d = args["data"];
+	if (d.isString()) {
+		std::string h;
+		for (char c : d.getString()) if (isxdigit(static_cast<unsigned char>(c))) h += c;
+		if (h.size() % 2) throw ArclError("data: odd number of hex digits");
+		for (size_t i = 0; i < h.size(); i += 2) data.push_back(uint8_t(std::stoi(h.substr(i, 2), nullptr, 16)));
+	} else {
+		for (const auto& e : d.getArray()) {
+			int v = parseAddress(e, "data");
+			if (v < 0 || v > 255) throw ArclError("data: bytes are 0..255");
+			data.push_back(uint8_t(v));
+		}
+	}
+	if (data.empty() || data.size() > 4096) throw ArclError("data: 1..4096 bytes");
+	unsigned size = unsigned(std::stoul(tclObj(makeTclList("debug", "size", space).getString()).getString().data()));
+	if (address < 0 || unsigned(address) >= size) throw ArclError("address outside the space");
+	for (size_t i = 0; i < data.size(); ++i) {
+		(void)tclObj(makeTclList("debug", "write", space, (unsigned(address) + unsigned(i)) % size, data[i]).getString());
+	}
+	Json r = Json::object();
+	r["space"] = space;
+	r["address"] = hex(unsigned(address), size > 0x10000 ? 5 : 4);
+	r["written"] = int64_t(data.size());
+	reply(r, false);
+}
+
+void ArclMcpServer::toolDisasm(const Json& args, Reply reply)
+{
+	auto& interp = reactor.getInterpreter();
+	int pc = std::stoi(tcl("reg PC"));
+	int address = args.has("address") ? parseAddress(args["address"], "address") : pc;
+	int count = int(args["count"].getInt(16));
+	if (count < 1 || count > 256) throw ArclError("count: 1..256");
+	Json lines = Json::array();
+	unsigned a = unsigned(address) & 0xFFFF;
+	for (int i = 0; i < count; ++i) {
+		auto l = tclObj("debug disasm " + std::to_string(a));
+		std::string text(l.getListIndex(interp, 0).getString());
+		while (!text.empty() && text.back() == ' ') text.pop_back();
+		std::string bytes;
+		unsigned n = l.getListLength(interp) - 1;
+		for (unsigned j = 1; j <= n; ++j) {
+			if (j > 1) bytes += ' ';
+			bytes += std::string(l.getListIndex(interp, j).getString());
+		}
+		Json e = Json::object();
+		e["address"] = hex(a, 4);
+		e["bytes"] = bytes;
+		e["text"] = text;
+		if (int(a) == pc) e["pc"] = true;
+		lines.push(e);
+		a = (a + std::max(n, 1u)) & 0xFFFF;
+	}
+	Json r = Json::object();
+	r["lines"] = lines;
+	reply(r, false);
+}
+
+void ArclMcpServer::toolStack(const Json& args, Reply reply)
+{
+	int count = int(args["count"].getInt(8));
+	if (count < 1 || count > 64) throw ArclError("count: 1..64");
+	int sp = std::stoi(tcl("reg SP"));
+	Json words = Json::array();
+	for (int i = 0; i < count; ++i) {
+		unsigned a = unsigned(sp + 2 * i) & 0xFFFF;
+		int lo = std::stoi(tcl("debug read memory " + std::to_string(a)));
+		int hi = std::stoi(tcl("debug read memory " + std::to_string((a + 1) & 0xFFFF)));
+		Json e = Json::object();
+		e["address"] = hex(a, 4);
+		e["value"] = hex(unsigned(lo | (hi << 8)), 4);
+		words.push(e);
+	}
+	Json r = Json::object();
+	r["sp"] = hex(unsigned(sp), 4);
+	r["words"] = words;
+	reply(r, false);
+}
+
+void ArclMcpServer::stepOnce(bool over, int maxFrames, std::function<void(const std::string& reason)> k)
+{
+	if (!MSXCPUInterface::isBreaked()) {
+		// Stop first; start stepping only after that BREAK event has been
+		// delivered (else it would look like the end of the step).
+		breakNow();
+		stepCont = [this, over, maxFrames, k] { stepOnce(over, maxFrames, k); };
+		execute("\x01stepped");
+		return;
+	}
+	int pc = std::stoi(tcl("reg PC"));
+	auto& interp = reactor.getInterpreter();
+	auto l = tclObj("debug disasm " + std::to_string(pc));
+	std::string text(l.getListIndex(interp, 0).getString());
+	unsigned len = l.getListLength(interp) - 1;
+	bool callLike = false;
+	for (const char* p : {"call", "rst", "ldir", "cpir", "inir", "otir", "lddr", "cpdr",
+	                      "indr", "otdr", "halt"}) {
+		if (text.starts_with(p)) callLike = true;
+	}
+	if (over && callLike) {
+		Breakpoint tmp;
+		tmp.id = 0;
+		tmp.type = "exec";
+		tmp.space = "memory";
+		tmp.address = int((unsigned(pc) + len) & 0xFFFF);
+		auto cmd = makeTclList("debug", "breakpoint", "create", "-address", tmp.address,
+		                       "-command", makeTclList("__arcl_hit", "tmp", "exec", "memory"));
+		tmp.osIds.emplace_back(tclObj(cmd.getString()).getString());
+		tempBp = std::move(tmp);
+		runFrames(maxFrames, nullptr, [this, k](const std::string& reason, int) {
+			if (tempBp) { uninstallBreakpoint(*tempBp); tempBp.reset(); }
+			k(reason == "breakpoint" ? "stepped_over" : reason);
+		}, true);
+		return;
+	}
+	stepCont = [k] { k("step"); };
+	tcl("after break __arcl_stepped");
+	tcl("debug step");
+}
+
+void ArclMcpServer::toolStep(const Json& args, Reply reply)
+{
+	int count = int(args["count"].getInt(1));
+	bool over = args["over"].getBool(false);
+	int maxFrames = int(args["max_frames"].getInt(600));
+	if (count < 1 || count > 1000) throw ArclError("count: 1..1000");
+	if (maxFrames < 1 || maxFrames > MAX_RUN_FRAMES) throw ArclError("max_frames out of range");
+	int startFrame = frame();
+	auto done = std::make_shared<int>(0);
+	auto next = std::make_shared<std::function<void(const std::string&)>>();
+	*next = [this, count, over, maxFrames, startFrame, done, next, reply](const std::string& reason) {
+		++*done;
+		bool stop = (reason != "step" && reason != "stepped_over");
+		if (*done < count && !stop) {
+			stepOnce(over, maxFrames, *next);
+			return;
+		}
+		toolRegisters([reply, reason, done, startFrame, this](Json r, bool e) {
+			r["steps"] = *done;
+			r["stop_reason"] = reason;
+			r["frames_used"] = std::max(0, frame() - startFrame);
+			reply(r, e);
+		});
+		processQueue();
+	};
+	stepOnce(over, maxFrames, *next);
 }
 
 } // namespace openmsx
