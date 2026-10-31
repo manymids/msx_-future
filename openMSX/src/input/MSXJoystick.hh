@@ -40,6 +40,12 @@ public:
 	template<typename Archive>
 	void serialize(Archive& ar, unsigned version);
 
+	/** Press / release JOY_* bits as if done by a host binding (used by
+	  * the ARCL MCP server; recorded like any input). */
+	void arclInject(EmuTime time, uint8_t press, uint8_t release);
+	/** Current (active low) JOY_* status. */
+	[[nodiscard]] uint8_t arclStatus() const { return status; }
+
 private:
 	void checkJoystickConfig(const TclObject& newValue);
 

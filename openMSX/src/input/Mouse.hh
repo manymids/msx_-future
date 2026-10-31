@@ -46,6 +46,15 @@ private:
 	void signalStateChange(const StateChange& event) override;
 	void stopReplay(EmuTime time) noexcept override;
 
+public:
+	/** Move (MSX mouse units, + = right / down) and press / release
+	  * JOY_BUTTONA/B (used by the ARCL MCP server). */
+	void arclInject(EmuTime time, int dx, int dy, uint8_t press, uint8_t release) {
+		// MSX mouse deltas are positive to the left / up
+		createMouseStateChange(time, -dx, -dy, press, release);
+	}
+	[[nodiscard]] uint8_t arclButtons() const { return status; }
+private:
 	void createMouseStateChange(EmuTime time,
 		int deltaX, int deltaY, uint8_t press, uint8_t release);
 	[[nodiscard]] uint8_t joystickStatus() const;

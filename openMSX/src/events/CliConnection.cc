@@ -113,16 +113,20 @@ bool CliConnection::signalEvent(const Event& event)
 	assert(getType(event) == EventType::CLICOMMAND);
 	if (const auto& commandEvent = get_event<CliCommandEvent>(event);
 	    commandEvent.getId() == this) {
-		try {
-			auto result = commandController.executeCommand(
-				commandEvent.getCommand(), this).getString();
-			output(reply(result, true));
-		} catch (CommandException& e) {
-			std::string result = std::move(e).getMessage() + '\n';
-			output(reply(result, false));
-		}
+		handleCommand(std::string(commandEvent.getCommand()));
 	}
 	return false;
+}
+
+void CliConnection::handleCommand(const std::string& command)
+{
+	try {
+		auto result = commandController.executeCommand(command, this).getString();
+		output(reply(result, true));
+	} catch (CommandException& e) {
+		std::string result = std::move(e).getMessage() + '\n';
+		output(reply(result, false));
+	}
 }
 
 

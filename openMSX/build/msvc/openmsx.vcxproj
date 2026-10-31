@@ -401,6 +401,8 @@
     <ClCompile Include="$(OpenMSXSrcDir)\events\AnalogInput.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\events\BooleanInput.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\events\CliComm.cc" />
+    <ClCompile Include="$(OpenMSXSrcDir)\events\ArclJson.cc" />
+    <ClCompile Include="$(OpenMSXSrcDir)\events\ArclMcpServer.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\events\CliConnection.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\events\CliServer.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\events\Event.cc" />
@@ -1027,6 +1029,8 @@
     <None Include="$(OpenMSXSrcDir)\events\AnalogInput.hh" />
     <None Include="$(OpenMSXSrcDir)\events\BooleanInput.hh" />
     <None Include="$(OpenMSXSrcDir)\events\CliComm.hh" />
+    <None Include="$(OpenMSXSrcDir)\events\ArclJson.hh" />
+    <None Include="$(OpenMSXSrcDir)\events\ArclMcpServer.hh" />
     <None Include="$(OpenMSXSrcDir)\events\CliConnection.hh" />
     <None Include="$(OpenMSXSrcDir)\events\CliServer.hh" />
     <None Include="$(OpenMSXSrcDir)\events\Event.hh" />

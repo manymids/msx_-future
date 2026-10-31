@@ -129,6 +129,8 @@ sources = files(
     'events/AnalogInput.cc',
     'events/BooleanInput.cc',
     'events/CliComm.cc',
+    'events/ArclJson.cc',
+    'events/ArclMcpServer.cc',
     'events/CliConnection.cc',
     'events/CliServer.cc',
     'events/Event.cc',

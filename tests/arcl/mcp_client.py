@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Minimal MCP (stdio) client for testing the openMSX ARCL server."""
+import base64
+import glob
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def find_openmsx():
+    cands = glob.glob(os.path.join(HERE, '..', '..', 'openMSX', 'derived', '*', 'bin', 'openmsx'))
+    return os.path.abspath(max(cands, key=os.path.getmtime)) if cands else 'openmsx'
+
+
+class Client:
+    def __init__(self, args, openmsx=None, stderr_path=os.devnull):
+        cmd = [openmsx or find_openmsx(), '-mcp'] + args
+        env = dict(os.environ)
+        self.xvfb = None
+        # Note: not xvfb-run, it merges stderr into stdout (the MCP channel)
+        if not env.get('DISPLAY') and shutil.which('Xvfb'):
+            for n in range(90, 120):
+                if not os.path.exists('/tmp/.X%d-lock' % n):
+                    break
+            self.xvfb = subprocess.Popen(['Xvfb', ':%d' % n, '-ac', '-screen', '0', '1024x768x24'],
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1.5)
+            env['DISPLAY'] = ':%d' % n
+        self.err = open(stderr_path, 'w')
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=self.err, text=True, bufsize=1, env=env)
+        self.next_id = 1
+        self.call('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {},
+                                 'clientInfo': {'name': 'test', 'version': '1'}})
+        self.notify('notifications/initialized')
+
+    def notify(self, method, params=None):
+        self.p.stdin.write(json.dumps({'jsonrpc': '2.0', 'method': method,
+                                       'params': params or {}}) + '\n')
+        self.p.stdin.flush()
+
+    def call(self, method, params=None, timeout=300):
+        i = self.next_id
+        self.next_id += 1
+        self.p.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': i, 'method': method,
+                                       'params': params or {}}) + '\n')
+        self.p.stdin.flush()
+        result = {}
+
+        def read():
+            while True:
+                line = self.p.stdout.readline()
+                if not line:
+                    result['eof'] = True
+                    return
+                msg = json.loads(line)
+                if msg.get('id') == i:
+                    result['msg'] = msg
+                    return
+        t = threading.Thread(target=read)
+        t.start()
+        t.join(timeout)
+        if 'msg' not in result:
+            raise RuntimeError('no reply to %s (%s)' % (method, 'eof' if result else 'timeout'))
+        msg = result['msg']
+        if 'error' in msg:
+            raise RuntimeError('%s: %s' % (method, msg['error']))
+        return msg['result']
+
+    def tool(self, name, args=None):
+        """Returns (structuredContent, isError, images)."""
+        r = self.call('tools/call', {'name': name, 'arguments': args or {}})
+        imgs = [base64.b64decode(c['data']) for c in r['content'] if c['type'] == 'image']
+        return r['structuredContent'], r['isError'], imgs
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+            self.p.wait(30)
+        except Exception:
+            self.p.kill()
+        if self.xvfb:
+            self.xvfb.terminate()
+            self.xvfb.wait()

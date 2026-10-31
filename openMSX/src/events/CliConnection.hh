@@ -64,10 +64,15 @@ protected:
 	AdhocCliCommParser parser;
 	Poller poller;
 
+	/** Hand a command to the main thread (handleCommand()). */
+	void execute(const std::string& command);
+	/** Main thread: execute one command received on this connection.
+	  * The default runs it as a Tcl command and replies in XML. */
+	virtual void handleCommand(const std::string& command);
+	[[nodiscard]] CommandController& getCommandController() { return commandController; }
+
 private:
 	virtual void run() = 0;
-
-	void execute(const std::string& command);
 
 	// CliListener
 	void log(CliComm::LogLevel level, std::string_view message, float fraction) noexcept override;

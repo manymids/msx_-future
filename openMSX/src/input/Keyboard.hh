@@ -54,6 +54,9 @@ class Keyboard final : private MSXEventListener, private StateChangeListener
                      , private Schedulable, private EventListener
 {
 public:
+	/** Is the 'type' command still typing (ARCL waits for it)? */
+	[[nodiscard]] bool isTyping() const { return keyTypeCmd.isActive(); }
+
 	static constexpr int MAX_KEYSYM = 0x150;
 	enum class Matrix : uint8_t { MSX, SVI, CVJOY, SEGA, NUM };
 

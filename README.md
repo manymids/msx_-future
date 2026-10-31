@@ -7,6 +7,8 @@
 
 - `openMSX/` … openMSX 本体（upstream コミット `1682d556a5e5` を取り込み、V9968 対応を追加）
 - `tests/v9968/` … V9968 機能の自動テストと RTL 照合スクリプト（`rtl/tb_cmd_speed.v` はコマンド速度の測定ベンチ）
+- `tests/arcl/` … ARCL（MCP）インタフェースのテスト
+- `arcl_common_spec.md` … ARCL 共通仕様 v0.5
 
 仕様の一次資料は V9968_Cartridge リポジトリの
 `doc/manual/V9968_MSX-VIDEO_Technical_data_Book(.pdf/_EN.pdf)`（2026.10 版）です。
@@ -78,6 +80,59 @@ V9968 の画面は別のビデオソースです。`set videosource V9968` で�
 デバッガ（ImGui）の VDP レジスタ・パレット・ビットマップ・スプライトの各ウィンドウには VDP の選択欄が出ます。
 Tcl のデバッガブルは `V9968 regs`、`V9968 VRAM`、`physical V9968 VRAM` などの名前になります。
 本体 VDP の割り込みとカートリッジの割り込みは同じ /INT 線につながります。
+
+## AI 向けインタフェース（ARCL / MCP）
+
+[ARCL 共通仕様 v0.5](arcl_common_spec.md) の MCP サーバを openMSX 本体に組み込んでいます（P0〜P1）。
+AI が考えている間は機械が進まず、時間はフレーム単位で AI が進めます。
+
+```bash
+openmsx -mcp -mcp-layers L0,L1 -machine C-BIOS_V9968_JP
+```
+
+| オプション | 内容 |
+|---|---|
+| `-mcp` | stdin/stdout で MCP（JSON-RPC、1 行 1 メッセージ）を受け付ける。openMSX 自身の出力は stderr へ回す |
+| `-mcp-layers <list>` | 公開するレイヤ（`L0,L1` / `0,1` / `all`）。Control は常に公開。既定は `L0`。無効なレイヤの tool は `tools/list` に出ず、呼んでもエラー |
+| `-mcp-start stopped\|running` | 起動時の状態（既定 `stopped`：フレーム 0 で停止） |
+| `-mcp-root <dir>` | `arcl_screenshot` の `path` で保存できる場所（既定はカレントディレクトリ。絶対パスと `..` は拒否） |
+
+Claude Code などの MCP クライアントには、例えば次のように登録します。
+
+```json
+{"mcpServers": {"openmsx": {"command": "/opt/openMSX/bin/openmsx",
+  "args": ["-mcp", "-mcp-layers", "L0,L1", "-machine", "C-BIOS_V9968_JP"]}}}
+```
+
+| レイヤ | tool |
+|---|---|
+| Control | `arcl_run`（`frames`、L1 有効時は `text_match`）・`arcl_pause`・`arcl_resume`・`arcl_status`（`machine` = `"msx"`）・`arcl_reset`・`arcl_save_state`・`arcl_load_state` |
+| L0 | `arcl_screenshot`（`x`/`y`/`w`/`h` 切り出し、`scale` 整数倍・最近傍、`grid`、`path`/`inline`）・`arcl_key`・`arcl_type`・`arcl_mouse`・`arcl_joypad`・`arcl_clear_input`・`arcl_input_state`・`arcl_input_macro` |
+| L1 | `arcl_console_read`（SCREEN 0 の 40/80 桁・SCREEN 1 を VRAM から UTF-8 で、BIOS のカーソル位置付き）・`arcl_command`（入力 → プロンプト復帰まで実行 → 出力行） |
+
+- **時間**：量子は VDP のフレーム（垂直同期 1 回）。`arcl_run` はホストの最高速で進め、フレームの先頭で
+  CPU ブレークにより正確に停止して応答します。すべての応答に `frame`（VDP のフレーム番号。リセットで 0、
+  ステートのロードで保存時の値に戻る）と `state`（`stopped` / `running`）が付き、機械を進める tool
+  （`arcl_run`、`tap`、`arcl_type`、`arcl_command`、`arcl_input_macro`）は `frames_used` と `stop_reason` を返します。
+- **画面**：MCP 有効時は全フレームを描画するので、停止した時点のフレームがそのまま撮れます。座標は openMSX の
+  生出力（枠付き 320×240、512 ドット/インターレース時は 640×480）で、MSX の表示領域を `display_area` で返します。
+  撮れるのは表示中のビデオソースです（V9968 カートリッジの画面は `set videosource V9968` 後）。
+- **入力**：キーは名前（`A`、`RETURN`、`UP`、`SHIFT` など）か `row,bit`。記号はキー配列に依存するので
+  `arcl_type` を使います。ジョイスティック・マウスは未接続ならそのポートに自動で接続します。押したままの入力は
+  `arcl_input_state` で読み戻せ、人間のキー操作と同じキーマトリクスに合流します。
+- **マクロ**：`arcl_input_macro` の各ステップは `{"tool": ..., "args": ...}` で単体 tool と同じ引数です。
+  上限は 256 ステップ・36000 フレーム。失敗したステップで止まり、`applied` に適用済みの数を返します（巻き戻しはしません）。
+
+**再現できる範囲**（仕様 4.8）：同じステートを `arcl_load_state` し、同じフレームに同じ入力を与えて
+`arcl_run` / `tap` / `arcl_type` / `arcl_input_macro` で進めると、同じフレーム列になります（入力は openMSX の
+記録されるコマンドとして与えるため、リプレイ・巻き戻しにも載ります）。再現しないもの：`arcl_resume` で連続実行中に
+与えた入力の着弾時刻、ホストのキーボード・マウス・ジョイスティック、ホストの時計を使うデバイス。
+
+未実装（P2 以降）：L2（レジスタ・メモリ・逆アセンブル・ブレークポイント/watchpoint）、`arcl_snapshot`、
+`arcl_audio_record`、L3、`arcl_rewind`/`arcl_speed`、`msx_*` 固有 tool。
+
+注意：C-BIOS は起動直後の数秒間に打たれたキーを取りこぼすことがあります（`type` を使った openMSX 単体でも同じ）。
+起動後しばらく `arcl_run` してから入力してください。
 
 ## 実装した V9968 の機能
 
@@ -165,6 +220,18 @@ vvp -n tbspeed.vvp +cmd=80 +nx=64 +ny=16 +hs=0 +slots=1 +mode=g4   # LMMV、通�
 `t_speed.tcl`（`run_tests.py` に含まれます）は openMSX 上の実行時間をこの実測値と比べます
 （LMMV/HMMV/LMMM/HMMM、通常・HS、表示中・ブランキング中、誤差 2% 以内）。
 
+### ARCL（MCP）
+
+```bash
+python3 tests/arcl/test_arcl.py
+```
+
+テスト用の MCP クライアント（`tests/arcl/mcp_client.py`）で openMSX を `-mcp` 付きで起動し、仕様 9 章の受入条件
+（`arcl_run` だけでプロンプトまで到達、save → 操作 → load → 同じ操作で画面が一致、連続実行中の撮影、
+切り出し + 拡大の寸法、押下状態の読み戻し）と、レイヤの制限、入力、マクロ、コンソール、`arcl_command` を検査します。
+コンソールの検査には小さなテスト用カートリッジ（`tests/arcl/shell.asm`、ビルド済み `shell.rom`）を使います。
+`xvfb-run` は stderr を stdout に混ぜて MCP の通信路を壊すため、ディスプレイが無い環境では Xvfb を直接起動します。
+
 ### Geo3D と RTL の照合
 
 ```bash
@@ -207,6 +274,9 @@ sh tests/v9968/geo3d_rtl_compare.sh /tmp/geo3d_work
 | `Contrib/cbios/C-BIOS_MSX2++_V9968.xml`, `C-BIOS_V9968_JP.xml`（新規） | V9968 搭載マシン（System Controller・Geo3D 付き） |
 | `share/extensions/HRA_V9968.xml`（新規） | 2 台目の VDP としての V9968 Cartridge（#88-#8C）と System Controller |
 | `src/MSXMotherBoard.hh`, `src/imgui/ImGuiUtils.cc/.hh` | デバイス一覧の取得、デバッガの VDP 選択欄 |
+| `src/events/ArclMcpServer.cc/.hh`, `ArclJson.cc/.hh`（新規） | ARCL の MCP サーバと JSON |
+| `src/CommandLineParser.cc/.hh`, `src/events/CliConnection.cc/.hh` | `-mcp` 系オプション、接続のコマンド処理を派生クラスで差し替え可能に |
+| `src/video/PostProcessor.cc/.hh`, `VideoLayer.hh`, `src/input/Keyboard.hh`, `MSXJoystick.cc/.hh`, `Mouse.hh` | ARCL 用：生フレームの取得、`type` の入力中判定、ジョイスティック・マウスへの入力 |
 
 ## ライセンス
 

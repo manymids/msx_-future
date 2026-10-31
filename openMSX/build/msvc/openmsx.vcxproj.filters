@@ -285,6 +285,12 @@
     <ClCompile Include="$(OpenMSXSrcDir)\events\CliComm.cc">
       <Filter>events</Filter>
     </ClCompile>
+    <ClCompile Include="$(OpenMSXSrcDir)\events\ArclJson.cc">
+      <Filter>events</Filter>
+    </ClCompile>
+    <ClCompile Include="$(OpenMSXSrcDir)\events\ArclMcpServer.cc">
+      <Filter>events</Filter>
+    </ClCompile>
     <ClCompile Include="$(OpenMSXSrcDir)\events\CliConnection.cc">
       <Filter>events</Filter>
     </ClCompile>
@@ -1882,6 +1888,12 @@
       <Filter>events</Filter>
     </None>
     <None Include="$(OpenMSXSrcDir)\events\CliComm.hh">
+      <Filter>events</Filter>
+    </None>
+    <None Include="$(OpenMSXSrcDir)\events\ArclJson.hh">
+      <Filter>events</Filter>
+    </None>
+    <None Include="$(OpenMSXSrcDir)\events\ArclMcpServer.hh">
       <Filter>events</Filter>
     </None>
     <None Include="$(OpenMSXSrcDir)\events\CliConnection.hh">

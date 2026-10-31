@@ -179,6 +179,30 @@ void PostProcessor::takeRawScreenShot(std::optional<unsigned> desiredHeight, con
 	PNG::saveRGBA(width, lines, filename);
 }
 
+std::vector<uint32_t> PostProcessor::getRawFrame(
+	std::optional<unsigned> desiredHeight, unsigned& width, unsigned& outHeight)
+{
+	width = outHeight = 0;
+	if (!paintFrame) return {};
+	const unsigned targetHeight = desiredHeight ? *desiredHeight : [this] {
+		auto maxLineWidth = getLineWidth(paintFrame, 0, paintFrame->getHeight());
+		return (maxLineWidth == 320) ? 240u : 480u;
+	}();
+	inplace_buffer<const FrameSource::Pixel*, 480> lines(uninitialized_tag{}, targetHeight);
+	WorkBuffer workBuffer;
+	getScaledFrame(*paintFrame, lines, workBuffer);
+	width = (targetHeight == 240) ? 320 : 640;
+	outHeight = targetHeight;
+	std::vector<uint32_t> result(size_t(width) * targetHeight);
+	for (unsigned y = 0; y < targetHeight; ++y) {
+		const auto* line = lines[y];
+		for (unsigned x = 0; x < width; ++x) {
+			result[size_t(y) * width + x] = uint32_t(line[x]);
+		}
+	}
+	return result;
+}
+
 void PostProcessor::createRegions()
 {
 	regions.clear();

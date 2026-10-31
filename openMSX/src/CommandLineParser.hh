@@ -108,6 +108,17 @@ private:
 		[[nodiscard]] std::string_view optionHelp() const override;
 	} controlOption;
 
+	// ARCL MCP server (see ArclMcpServer.hh): -mcp, -mcp-layers, -mcp-start,
+	// -mcp-root
+	struct McpOption final : CLIOption {
+		void parseOption(const std::string& option, std::span<std::string>& cmdLine) override;
+		[[nodiscard]] std::string_view optionHelp() const override;
+	} mcpOption;
+	struct McpArgOption final : CLIOption {
+		void parseOption(const std::string& option, std::span<std::string>& cmdLine) override;
+		[[nodiscard]] std::string_view optionHelp() const override;
+	} mcpArgOption;
+
 	struct ScriptOption final : CLIOption, CLIFileType {
 		void parseOption(const std::string& option, std::span<std::string>& cmdLine) override;
 		[[nodiscard]] std::string_view optionHelp() const override;

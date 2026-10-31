@@ -166,6 +166,14 @@ void MSXJoystick::signalMSXEvent(const Event& event,
 	}
 }
 
+void MSXJoystick::arclInject(EmuTime time, uint8_t press, uint8_t release)
+{
+	if (((status & ~press) | release) != status) {
+		stateChangeDistributor.distributeNew<MSXJoyState>(
+			time, id, press, release);
+	}
+}
+
 // StateChangeListener
 void MSXJoystick::signalStateChange(const StateChange& event)
 {

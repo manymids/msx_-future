@@ -1,6 +1,7 @@
 #include "CommandLineParser.hh"
 
 #include "CliConnection.hh"
+#include "ArclMcpServer.hh"
 #include "ConfigException.hh"
 #include "EnumSetting.hh"
 #include "File.hh"
@@ -60,6 +61,10 @@ CommandLineParser::CommandLineParser(Reactor& reactor_)
 
 	registerOption("-setting",    settingOption, BEFORE_SETTINGS);
 	registerOption("-control",    controlOption, BEFORE_SETTINGS, 1);
+	registerOption("-mcp",        mcpOption,     BEFORE_SETTINGS, 1);
+	registerOption("-mcp-layers", mcpArgOption,  BEFORE_INIT, 2);
+	registerOption("-mcp-start",  mcpArgOption,  BEFORE_INIT, 2);
+	registerOption("-mcp-root",   mcpArgOption,  BEFORE_INIT, 2);
 	registerOption("-script",     scriptOption,  BEFORE_SETTINGS, 1); // correct phase?
 	registerOption("-command",    commandOption, BEFORE_SETTINGS, 1); // same phase as -script
 	registerOption("-testconfig", testConfigOption, BEFORE_SETTINGS, 1);
@@ -352,6 +357,45 @@ void CommandLineParser::ControlOption::parseOption(
 std::string_view CommandLineParser::ControlOption::optionHelp() const
 {
 	return "Enable external control of openMSX process";
+}
+
+
+// ARCL MCP options
+
+void CommandLineParser::McpOption::parseOption(
+	const std::string& /*option*/, std::span<std::string>& /*cmdLine*/)
+{
+	auto& parser = OUTER(CommandLineParser, mcpOption);
+	auto& cliComm = parser.reactor.getGlobalCliComm();
+	cliComm.addListener(std::make_unique<ArclMcpServer>(parser.reactor));
+}
+
+std::string_view CommandLineParser::McpOption::optionHelp() const
+{
+	return "Serve the ARCL MCP tools on stdin/stdout (see -mcp-layers)";
+}
+
+void CommandLineParser::McpArgOption::parseOption(
+	const std::string& option, std::span<std::string>& cmdLine)
+{
+	auto value = getArgument(option, cmdLine);
+	auto& cfg = ArclMcpServer::config();
+	if (option == "-mcp-layers") {
+		cfg.layers = value;
+	} else if (option == "-mcp-start") {
+		if (value != "stopped" && value != "running") {
+			throw FatalError("-mcp-start: expected 'stopped' or 'running'");
+		}
+		cfg.startRunning = (value == "running");
+	} else {
+		cfg.root = value;
+	}
+}
+
+std::string_view CommandLineParser::McpArgOption::optionHelp() const
+{
+	return "ARCL MCP: -mcp-layers L0,L1 (Control is always on; default L0) / "
+	       "-mcp-start stopped|running / -mcp-root <dir for saved files>";
 }
 
 

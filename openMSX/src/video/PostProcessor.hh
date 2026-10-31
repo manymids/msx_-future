@@ -101,6 +101,8 @@ public:
 
 	// VideoLayer
 	void takeRawScreenShot(std::optional<unsigned> height, const std::string& filename) override;
+	[[nodiscard]] std::vector<uint32_t> getRawFrame(
+		std::optional<unsigned> height, unsigned& width, unsigned& outHeight) override;
 
 	[[nodiscard]] CliComm& getCliComm();
 

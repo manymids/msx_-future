@@ -623,6 +623,9 @@ public:
 	  */
 	[[nodiscard]] int getScrollBurstTicks(EmuTime time) const;
 
+	/** Frame number since power up / reset (also in savestates). */
+	[[nodiscard]] int getFrameCount() const { return frameCount; }
+
 	[[nodiscard]] EmuTime getFrameStartTime() const {
 		return frameStartTime.getTime();
 	}

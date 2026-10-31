@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 #include <string>
 
 namespace openmsx {
@@ -43,6 +44,14 @@ public:
 	 */
 	virtual void takeRawScreenShot(
 		std::optional<unsigned> height, const std::string& filename) = 0;
+
+	/** The last painted frame as RGBA pixels (as takeRawScreenShot()
+	  * would save it). Empty when there is none (ARCL MCP server). */
+	[[nodiscard]] virtual std::vector<uint32_t> getRawFrame(
+		std::optional<unsigned> /*height*/, unsigned& width, unsigned& height) {
+		width = height = 0;
+		return {};
+	}
 
 	// We used to test whether a Layer is active by looking at the
 	// Z-coordinate (Z_MSX_ACTIVE vs Z_MSX_PASSIVE). Though in case of
