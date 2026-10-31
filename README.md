@@ -6,7 +6,7 @@
 追加したものです。
 
 - `openMSX/` … openMSX 本体（upstream コミット `1682d556a5e5` を取り込み、V9968 対応を追加）
-- `tests/v9968/` … V9968 機能の自動テスト
+- `tests/v9968/` … V9968 機能の自動テストと RTL 照合スクリプト（`rtl/tb_cmd_speed.v` はコマンド速度の測定ベンチ）
 
 仕様の一次資料は V9968_Cartridge リポジトリの
 `doc/manual/V9968_MSX-VIDEO_Technical_data_Book(.pdf/_EN.pdf)`（2026.10 版）です。
@@ -114,7 +114,7 @@ Tcl のデバッガブルは `V9968 regs`、`V9968 VRAM`、`physical V9968 VRAM`
 - **LFMC で NX が 8 の倍数でない場合**：データブックの「残りのビットは捨てて次のラインは新しいバイトから」に従っています。
 - パレットの初期値は RTL と同じく、16 色の初期パレットを 256 エントリに繰り返して設定します。
 
-### 未実装
+### 未実装・制限
 
 - 2 台目の VDP の画面を本体 VDP の画面と重ねて（スーパーインポーズで）表示することはできません。
   ビデオソースの切り替えで片方ずつ表示します。
@@ -132,6 +132,21 @@ python3 tests/v9968/run_tests.py --samples path/to/V9968_samples
 openMSX を Tcl スクリプトで動かし、ポート (#98-#9C) を直接操作してレジスタ・VRAM・割り込み・
 スクリーンショットを検査します（ディスプレイが無い環境では `xvfb-run` を使います）。
 `--samples` を付けるとサンプル ROM 8 本も起動してスクリーンショットを保存します。
+openMSX は `openMSX/derived/*/bin/openmsx` のうち最も新しくビルドされたものを使います（`--openmsx` で指定も可）。
+
+| テスト | 内容 |
+|---|---|
+| `t_basic.tcl` | Port#4・ロック・R#20/21・S#1 ID・R#2 の A17・256KB VRAM のインターリーブ・EPAL パレット・G7 EPAL 表示 |
+| `t_cmd.tcl` | 拡張座標（DY>1023）・Port#4 の CI・LFMC（互換モードでは無視）・FG4・G7 での PSET（LINE/LRMM は Geo3D の RTL 照合で検査） |
+| `t_fil.tcl` | FIL（フラットインターレース） |
+| `t_irq.tcl` | CEIE・ILNS・割り込み要因のクリア |
+| `t_sprite.tcl` | S16・SVNS・SPS・パレットセット・スプライトモード 3 |
+| `t_speed.tcl` | コマンド実行速度を RTL の実測値と比較 |
+| `t_sysctl.tcl` | System Controller と Config ROM |
+| `t_geo3d_imm.tcl` | Geo3D 即時モード（300 ベクトル） |
+| `t_vdp2.tcl` | 2 台目 VDP（`C-BIOS_MSX2+` + `HRA_V9968` + `geo3d88`、ポート #88-#8F、ビデオソース） |
+
+テストのマシンは既定で `C-BIOS_MSX2++_V9968` です。1 行目に `# openmsx-args: ...` と書いたテストはその引数で起動します。
 
 ### コマンド実行速度
 
@@ -175,7 +190,7 @@ sh tests/v9968/geo3d_rtl_compare.sh /tmp/geo3d_work
 | ファイル | 内容 |
 |---|---|
 | `src/video/VDP.cc/.hh` | V9968 バージョン、Port#4、R#20/R#21、ロック、256 エントリパレット、VRAM ポインタ、ILNS、CEIE、セーブステート、MSX エンジン（T9769）の I/O ウェイトを #98 の VDP だけに適用 |
-| `src/video/VDPCmdEngineV9968.cc`（新規） | V9968 用コマンドエンジン（全 16 コマンド） |
+| `src/video/VDPCmdEngineV9968.cc`（新規） | V9968 用コマンドエンジン（全 16 コマンド、RTL で実測した実行速度） |
 | `src/video/VDPCmdEngine.cc/.hh` | V9968 用エンジンへの切り替え、追加レジスタ |
 | `src/video/SpriteChecker.cc/.hh` | S16/SVNS/SPS/パレットセット、スプライトモード 3 |
 | `src/video/SpriteConverter.hh` | パレットセット、モード 3 の描画（半透明合成） |

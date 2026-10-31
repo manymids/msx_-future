@@ -9,15 +9,18 @@ that are checked here (needs Pillow).
 Usage:
     run_tests.py [--openmsx PATH] [--samples DIR] [--keep DIR]
 
---openmsx  openMSX binary (default: ../../openMSX/derived/*/bin/openmsx)
+--openmsx  openMSX binary (default: the most recently built
+           ../../openMSX/derived/*/bin/openmsx)
 --samples  directory with the V9968 sample ROMs (V9968_samples.zip from
            https://github.com/hra1129/V9968_Cartridge/tree/main/doc/manual);
            when given, each sample is started and a screenshot is saved.
 --keep     directory to keep the screenshots in (default: a temp dir)
 
-The machine 'C-BIOS_MSX2++_V9968' must be installed (it is installed
-together with openMSX, from Contrib/cbios). Without a display, the tests
-are run under xvfb-run when that is available.
+Tests run on the machine 'C-BIOS_MSX2++_V9968' unless their first line is
+'# openmsx-args: ...' (t_vdp2.tcl: C-BIOS_MSX2+ with the HRA_V9968 and
+geo3d88 extensions). These machines and extensions are installed together
+with openMSX. Without a display, the tests are run under xvfb-run when that
+is available.
 """
 
 import argparse
