@@ -2625,6 +2625,7 @@ void VDPCmdEngine::sync2(EmuTime time)
 
 void VDPCmdEngine::commandDone(EmuTime time)
 {
+	lastCmdEnd = time;
 	if (v9968) vdp.commandEnd(time);
 	// Note: TR is not reset yet; it is reset when S#2 is read next.
 	status &= ~CE;

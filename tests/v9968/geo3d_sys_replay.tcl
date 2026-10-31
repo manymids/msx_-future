@@ -31,18 +31,25 @@ proc run {} {
 				foreach {a b} [split $hex ""] { puts $::fout "$a$b" }
 				incr ::nd
 			}
-			R { wait_geo; return }
+			R { set ::runStart [machine_info time]; wait_geo; return }
 			C { wait_ce; return }
 			default {}
 		}
 	}
 	close $::fout
-	puts stderr "replayed: $::nd pages"
+	puts stderr [format "replayed: %d pages, longest RUN %.0f us (+-10us polling)" $::nd $::maxRun]
 	exit
 }
 proc wait_geo {} {
-	if {[debug read ioports 0x9D] & 1} { after time 0.00005 wait_geo } else { after time 0.00001 run }
+	if {[debug read ioports 0x9D] & 1} {
+		after time 0.00001 wait_geo
+	} else {
+		set d [expr {([machine_info time] - $::runStart) * 1e6}]
+		if {$d > $::maxRun} { set ::maxRun $d }
+		after time 0.00001 run
+	}
 }
+set ::maxRun 0
 proc wait_ce {} {
 	if {[debug read {VDP status regs} 2] & 1} { after time 0.00005 wait_ce } else { after time 0.00001 run }
 }

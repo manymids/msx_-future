@@ -84,7 +84,7 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 | コマンド | FG4（どの画面モードでも Graphic4 形式で描画）、予約論理演算 = IMP/TIMP、T 系の透明判定はソースのバイト全体 | 8.1 |
 | 割り込み | コマンド終了割り込み (CEIE)、ILNS（R#19 を絶対ライン番号として扱う） | 10 |
 | その他 | HS（高速コマンドモード：コマンドをほぼ瞬時に実行）、セーブステート対応 | 3.1, 11.6 |
-| Geo3D | 3D コプロセッサ geo3d v2.0（ポート #9D 索引/状態・#9F データ）。即時モード（頂点の回転・平行移動・透視投影）と Phase-2 エンジン（頂点/辺/面/テクスチャ座標ストリーム、クリッピング、背面カリング、陰影、画家のアルゴリズム、LINE による面塗り、LRMM によるテクスチャ、v2.0 の 1023 要素・拡張モード・VFIRST/EFIRST/FFIRST）。生成したコマンドは VDP のコマンドエンジンが空き (CE=0) になるたびに投入 | 9 |
+| Geo3D | 3D コプロセッサ geo3d v2.0（ポート #9D 索引/状態・#9F データ）。即時モード（頂点の回転・平行移動・透視投影）と Phase-2 エンジン（頂点/辺/面/テクスチャ座標ストリーム、クリッピング、背面カリング、陰影、画家のアルゴリズム、LINE による面塗り、LRMM によるテクスチャ、v2.0 の 1023 要素・拡張モード・VFIRST/EFIRST/FFIRST）。エンジンの処理時間も RTL のクロック単位で再現（各コマンドが用意できる時刻、1 エントリの保持レジスタ、1 クロック 1 レジスタの書き込み、CE 立ち下がり待ち、R_DRAIN で RUN busy 解除） | 9 |
 | System Controller | I/O #40-#4F（拡張 I/O、ID #80）。デバイス選択 #01、Config ROM 読み書き機能 #01、8MB SPI フラッシュ（永続化）の読み出し・書き込み・64KB 消去・チップ消去・ステータス（BUSY）・ページ書き込み/読み出し（256 バイトバッファ、境界超過エラー #4E）、能力識別 #4F=#A1。コマンド実行中は応答しない動作とフラッシュの書き込み/消去時間も再現 | doc/spec/system_controller.md |
 
 ### データブックと RTL が異なる箇所の扱い
@@ -99,8 +99,6 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 
 ### 未実装
 
-- Geo3D の内部計算時間（頂点変換・クリッピングにかかるクロック）は 0 として扱っています。
-  描画そのもの（VDP コマンド）は V9968 のコマンドエンジンのタイミングで進みます。
 - 2nd VDP（ベースアドレス #88）としての搭載。openMSX は VDP を 1 台しか表示できないため、
   内蔵 VDP を V9968 に置き換えたマシンとして実装しています。
 - R#18 の表示位置調整、ハードウェアのタイミングの細部は V9958 の実装をそのまま使っています。
@@ -125,7 +123,8 @@ sh tests/v9968/geo3d_rtl_compare.sh /tmp/geo3d_work
 次の 3 点を確認します（iverilog・z80asm・Python の `z80` パッケージが必要、1 時間ほどかかります）。
 
 1. Geo3D のコアが参照モデルのコマンドログとバイト単位で一致する（辺・面・テクスチャ・v2.0 の 4 セット、約 16 万行）
-2. 公式 RTL（hra! 氏のリポジトリの `geo3d_engine.v`）も同じログを出す
+2. 公式 RTL（hra! 氏のリポジトリの `geo3d_engine.v`）も同じログを出す。さらに各コマンドと RUN 終了の
+   エンジンクロックが RTL と一定差（-4、数え始めの位置の違い）で一致する（159,636 コマンド・478 RUN）
 3. GEO3D テクスチャデモ（実際の Z80 プログラム）の通信を、hra! 氏の未改変 `vdp_command.v` + Geo3D RTL の
    シミュレーションと、この openMSX の両方で実行し、VRAM の 131 フレームがバイト単位で一致する。
    これは Geo3D と V9968 の LINE/LRMM 実装をまとめて実機 RTL と突き合わせる検査です。
@@ -147,7 +146,8 @@ sh tests/v9968/geo3d_rtl_compare.sh /tmp/geo3d_work
 | `src/video/VDPVRAM.cc/.hh` | 256KB、インターリーブで A17 を保持 |
 | `src/video/Renderer.hh` ほか | 15bit パレット更新の通知 |
 | `src/V9968SystemController.cc/.hh`（新規） | System Controller（I/O #40-#4F）と Config ROM |
-| `src/video/Geo3DCore.cc/.hh`, `src/video/Geo3D.cc/.hh`（新規、Alex Moncks 氏作・MIT） | Geo3D のコアと openMSX デバイス |
+| `src/video/Geo3DCore.cc/.hh`（新規、Alex Moncks 氏作・Hesoten 氏がエンジンクロックを追加・MIT） | Geo3D のコア |
+| `src/video/Geo3D.cc/.hh`（新規、Alex Moncks 氏作をもとにタイミング部分を書き直し・MIT） | Geo3D の openMSX デバイス |
 | `tools/geo3d_replay.cc`, `tools/geo3d_smoke.tcl`, `share/extensions/geo3d.xml`, `geo3d88.xml`（同上） | 照合用ツール、拡張機能定義（他機種に Geo3D を追加する場合 `-ext geo3d`） |
 | `src/MSXSwitchedDevice.hh`, `src/MSXDeviceSwitch.cc` | 拡張 I/O で別 ID が選ばれたことをデバイスへ通知 |
 | `Contrib/cbios/C-BIOS_MSX2++_V9968.xml`, `C-BIOS_V9968_JP.xml`（新規） | V9968 搭載マシン（System Controller・Geo3D 付き） |
@@ -160,4 +160,6 @@ V9968_Cartridge リポジトリのものを参照しています。
 Geo3D 関連のファイル（`src/video/Geo3D*.cc/.hh`、`tools/geo3d_*`、`share/extensions/geo3d*.xml`）は
 Alex Moncks 氏の作品で、MIT ライセンスです（Copyright (c) 2026 Alex Moncks、各ファイル冒頭の
 SPDX 表示のとおり）。[alexmoncks/openMSX](https://github.com/alexmoncks/openMSX) の `geo3d-v2.0`
-ブランチ（コミット `67811936b`）から取り込みました。MIT は GPL-2.0 と両立します。
+ブランチ（コミット `67811936b`）から取り込みました。`Geo3DCore` はエンジンクロックを加えた
+Hesoten 氏の [blueMSX-plus](https://github.com/Hesoten/blueMSX-plus) `experimental/v9968-geo3d-v2.0`
+ブランチ（コミット `da1c7bd6b50a`）の版で、こちらも MIT です。MIT は GPL-2.0 と両立します。

@@ -4,7 +4,10 @@
 # 1. The Geo3D core (openMSX/src/video/Geo3DCore.cc) against the geo3d
 #    reference model: the command logs of random edge / face / texture
 #    scenes and the v2.0 scenes must be identical.
-# 2. The official RTL (HRA!'s geo3d_engine.v) against the same logs.
+# 2. The official RTL (HRA!'s geo3d_engine.v) against the same logs, and
+#    the engine clock of every command and RUN end of the core against the
+#    RTL's (tb_engine.v +ec): the difference must be one constant (-4, the
+#    point each one starts counting from).
 # 3. The GEO3D textured demo (real Z80 program): its traffic is run
 #    through HRA!'s unmodified vdp_command.v + the geo3d RTL (iverilog,
 #    geo3d/sim/tb_system.v) and through this openMSX; the 131 VRAM pages
@@ -35,11 +38,17 @@ python3 gen_face_scenes.py 16 > /dev/null
 python3 gen_tex_scenes.py > /dev/null
 python3 gen_v2_scenes.py > /dev/null
 iverilog -g2005 -o tbe.vvp tb_engine.v "$V/geo3d/geo3d_engine.v" "$V/geo3d/geo3d_core.v"
+mkdir -p "$W/shim"
+printf '#include "Geo3DCore.hh"\nusing openmsx::Geo3DCore;\n' > "$W/shim/Geo3DCore.h"
+g++ -std=c++23 -O2 -I"$W/shim" -I"$OMSX/src/video" blue_replay.cc \
+    "$OMSX/src/video/Geo3DCore.cc" -o "$W/clock_replay"
 for t in scenes face tex v2; do
 	"$W/geo3d_replay" ${t}_stim.txt ${t}_core.txt > /dev/null
-	vvp -n tbe.vvp +stim=${t}_stim.txt +got=${t}_rtl.txt > /dev/null
+	vvp -n tbe.vvp +stim=${t}_stim.txt +got=${t}_rtl.txt +ec=${t}_ec_rtl.txt > /dev/null
 	cmp ${t}_expect.txt ${t}_core.txt && cmp ${t}_expect.txt ${t}_rtl.txt
 	echo "PASS $t: reference model == Geo3D core == RTL ($(wc -l < ${t}_expect.txt) lines)"
+	"$W/clock_replay" ${t}_stim.txt ${t}_clk.txt ${t}_ec_core.txt > /dev/null
+	python3 check_ec.py ${t}_ec_rtl.txt ${t}_ec_core.txt
 done
 
 echo "== 3. textured demo: openMSX VRAM == vdp_command.v + geo3d RTL VRAM"

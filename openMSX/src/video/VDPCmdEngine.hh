@@ -137,6 +137,10 @@ public:
 	void updateDisplayMode(DisplayMode mode, bool cmdBit, EmuTime time);
 
 	// For debugging only
+	/** Time at which the last command finished (CE went low).
+	  * Used by Geo3D to hand over its next command at the right time. */
+	[[nodiscard]] EmuTime getLastCommandEnd() const { return lastCmdEnd; }
+
 	bool commandInProgress(EmuTime time) {
 		sync(time);
 		return status & CE;
@@ -336,6 +340,7 @@ private:
 
 	// V9968 only
 	const bool v9968;
+	EmuTime lastCmdEnd{EmuTime::zero()};
 	int16_t VX{0}, VY{0};              // R#47-R#50 rotation vector (8.8)
 	unsigned WSX{0}, WSY{0};           // R#51-R#54 LRMM window start
 	unsigned WEX{0x1FF}, WEY{0x7FF};   // R#55-R#58 LRMM window end
