@@ -368,6 +368,15 @@ void PixelRenderer::updatePalette(
 	rasterizer->setPalette(index, grb);
 }
 
+void PixelRenderer::updatePalette15(
+	unsigned index, int rgb, EmuTime time)
+{
+	// Entries >= 16 can be visible via EPAL / sprite palette sets, so
+	// don't try to be clever: always sync.
+	sync(time);
+	rasterizer->setPalette15(index, rgb);
+}
+
 void PixelRenderer::updateVerticalScroll(
 	int scroll, EmuTime time)
 {

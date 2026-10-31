@@ -49,6 +49,7 @@ public:
 	void frameEnd() override;
 	void setDisplayMode(DisplayMode mode) override;
 	void setPalette(unsigned index, int grb) override;
+	void setPalette15(unsigned index, int rgb) override;
 	void setBackgroundColor(uint8_t index) override;
 	void setHorizontalAdjust(int adjust) override;
 	void setHorizontalScrollLow(uint8_t scroll) override;
@@ -165,6 +166,11 @@ private:
 	/** Host colors corresponding to each possible V9958 color.
 	  */
 	std::array<Pixel, 32768> V9958_COLORS;
+
+	/** V9968: host colors of the 256-entry palette (EPAL, sprite
+	  * palette sets).
+	  */
+	std::array<Pixel, 256> palExt;
 };
 
 } // namespace openmsx

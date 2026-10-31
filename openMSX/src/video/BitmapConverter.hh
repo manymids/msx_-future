@@ -40,7 +40,8 @@ public:
 	  */
 	BitmapConverter(std::span<const Pixel, 16 * 2> palette16,
 	                std::span<const Pixel, 256>    palette256,
-	                std::span<const Pixel, 32768>  palette32768);
+	                std::span<const Pixel, 32768>  palette32768,
+	                std::span<const Pixel, 256>    paletteExt);
 
 	/** Convert a line of V9938 VRAM to 256 or 512 host pixels.
 	  * Call this method in non-planar display modes (Graphic4 and Graphic5).
@@ -71,6 +72,14 @@ public:
 	void setDisplayMode(DisplayMode mode_)
 	{
 		mode = mode_;
+	}
+
+	/** V9968 EPAL: in Graphic 7 each byte is an index in the 256-entry
+	  * palette instead of a fixed RGB 3:3:2 color.
+	  */
+	void setExtendedPalette(bool epal)
+	{
+		extPalette = epal;
 	}
 
 	/** Inform this class about changes in the palette16 array.
@@ -105,10 +114,12 @@ private:
 	std::span<const Pixel, 16 * 2> palette16;
 	std::span<const Pixel, 256>    palette256;
 	std::span<const Pixel, 32768>  palette32768;
+	std::span<const Pixel, 256>    paletteExt;
 
 	std::array<DPixel, 16 * 16> dPalette;
 	DisplayMode mode;
 	bool dPaletteValid = false;
+	bool extPalette = false;
 };
 
 } // namespace openmsx

@@ -241,6 +241,22 @@ private:
 	  */
 	void commandDone(EmuTime time);
 
+	// V9968 command engine (see VDPCmdEngineV9968.cc). The V9968 has
+	// wider coordinate registers, the new commands LRMM/LFMC/LFMM, FG4,
+	// 256kB VRAM and a flat VRAM layout in sprite mode 3. Instead of
+	// adding even more template instantiations, all commands are
+	// emulated by one generic (per-pixel) implementation.
+	void setCmdRegV9968(uint8_t index, uint8_t value);
+	[[nodiscard]] uint8_t peekCmdRegV9968(uint8_t index) const;
+	void startV9968(EmuTime time);
+	void executeV9968(EmuTime limit);
+	[[nodiscard]] unsigned v9968Addr(unsigned x, unsigned y) const;
+	[[nodiscard]] uint8_t v9968Point(unsigned x, unsigned y) const;
+	void v9968Pset(unsigned x, unsigned y, uint8_t src, EmuTime time);
+	[[nodiscard]] unsigned v9968PixelsPerLine() const;
+	[[nodiscard]] bool v9968OutX(int x) const;
+	void v9968EstimateFinish(unsigned ticksPerUnit);
+
 private:
 	/** The VDP this command engine is part of.
 	  */
@@ -317,8 +333,29 @@ private:
 	/** Flag that indicated whether extended VRAM is available
 	 */
 	const bool hasExtendedVRAM;
+
+	// V9968 only
+	const bool v9968;
+	int16_t VX{0}, VY{0};              // R#47-R#50 rotation vector (8.8)
+	unsigned WSX{0}, WSY{0};           // R#51-R#54 LRMM window start
+	unsigned WEX{0x1FF}, WEY{0x7FF};   // R#55-R#58 LRMM window end
+	unsigned fontAddr{0};              // LFMM font address (R#32-R#34)
+	uint8_t v9968Fmt{0};       // pixel format: 0=G4 1=G5 2=G6 3=G7 4=non-bitmap
+	bool v9968Big{false};      // extended mode: 256kB (18-bit) addressing
+	bool v9968Planar{false};   // G6/G7 interleaved VRAM layout
+	bool v9968XHR{false};      // LRMM: vertically elongated pixels
+	int32_t lrmmX{0}, lrmmY{0};   // LRMM current reference point (fixed point)
+	int32_t lrmmX2{0}, lrmmY2{0}; // LRMM reference point of line start
+	uint8_t fgColor{0};        // LFMC/LFMM foreground color (R#44 at start)
+	uint8_t bitIdx{0};         // LFMC/LFMM: bits left in fontByte (0 = need a new byte)
+	uint8_t fontByte{0};       // LFMC/LFMM: current pattern byte
+	unsigned linesDone{0};     // number of completed lines
+	unsigned charIdx{0};       // LFMM: character counter
+	unsigned charDX{0};        // LFMM: X of the current character
+	unsigned charDY{0};        // LFMM: Y of the top line of the current character
+	unsigned nyTotal{0};       // number of lines (NY at start, 0 -> max)
 };
-SERIALIZE_CLASS_VERSION(VDPCmdEngine, 4);
+SERIALIZE_CLASS_VERSION(VDPCmdEngine, 5);
 
 } // namespace openmsx
 

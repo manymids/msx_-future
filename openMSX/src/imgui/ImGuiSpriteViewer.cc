@@ -171,6 +171,8 @@ void ImGuiSpriteViewer::paint(MSXMotherBoard* motherBoard)
 		auto displayMode = vdp->getDisplayMode();
 		bool planar = displayMode.isPlanar();
 		int vdpMode = displayMode.getSpriteMode(isMSX1);
+		// V9968 sprite mode 3 is not (yet) supported by this viewer.
+		if (vdpMode == 3) vdpMode = 0;
 		int vdpVerticalScroll = vdp->getVerticalScroll();
 		int vdpLines = vdp->getNumberOfLines();
 

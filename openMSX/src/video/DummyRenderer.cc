@@ -50,6 +50,9 @@ void DummyRenderer::updateBlinkState(bool /*enabled*/, EmuTime /*time*/) {
 void DummyRenderer::updatePalette(unsigned /*index*/, int /*grb*/, EmuTime /*time*/) {
 }
 
+void DummyRenderer::updatePalette15(unsigned /*index*/, int /*rgb*/, EmuTime /*time*/) {
+}
+
 void DummyRenderer::updateVerticalScroll(int /*scroll*/, EmuTime /*time*/) {
 }
 

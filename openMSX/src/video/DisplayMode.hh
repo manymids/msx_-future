@@ -52,6 +52,12 @@ public:
 	/** Encoding of YAE flag. */
 	static constexpr uint8_t YAE = 0x40;
 
+	/** V9968 Sprite Mode 3 (R#20 bit3 SP3). Not part of the mode byte
+	  * returned by getByte(), but it influences the sprite mode and the
+	  * VRAM layout (planar / flat) of Graphic 6/7.
+	  */
+	static constexpr uint8_t SP3 = 0x80;
+
 	/** Create the initial display mode.
 	  */
 	constexpr DisplayMode() = default;
@@ -62,9 +68,10 @@ public:
 	  * @param reg25 The contents of VDP register 25;
 	  *     on non-V9958 chips, pass 0.
 	  */
-	constexpr DisplayMode(uint8_t reg0, uint8_t reg1, uint8_t reg25) {
+	constexpr DisplayMode(uint8_t reg0, uint8_t reg1, uint8_t reg25, bool sp3 = false) {
 		if ((reg25 & 0x08) == 0) reg25 = 0; // If YJK is off, ignore YAE.
 		mode = uint8_t(
+			(sp3 ? SP3 : 0) |
 			((reg25 & 0x18) << 2) | // YAE YJK
 			((reg0  & 0x0E) << 1) | // M5..M3
 			((reg1  & 0x08) >> 2) | // M2
@@ -73,7 +80,19 @@ public:
 
 	[[nodiscard]] constexpr DisplayMode updateReg25(uint8_t reg25) const {
 		if ((reg25 & 0x08) == 0) reg25 = 0; // If YJK is off, ignore YAE.
-		return DisplayMode(uint8_t(getBase() | ((reg25 & 0x18) << 2)));
+		return DisplayMode(uint8_t((mode & SP3) | getBase() | ((reg25 & 0x18) << 2)));
+	}
+
+	/** Return a copy with the (V9968) sprite mode 3 flag changed.
+	  */
+	[[nodiscard]] constexpr DisplayMode updateSP3(bool sp3) const {
+		return DisplayMode(uint8_t((mode & ~SP3) | (sp3 ? SP3 : 0)));
+	}
+
+	/** Is V9968 sprite mode 3 active?
+	  */
+	[[nodiscard]] constexpr bool isSpriteMode3() const {
+		return (mode & SP3) != 0;
 	}
 
 	/** Bring the display mode to its initial state.
@@ -91,6 +110,13 @@ public:
 	  *     in the range [0..0x7F].
 	  */
 	[[nodiscard]] constexpr uint8_t getByte() const {
+		return mode & ~SP3;
+	}
+
+	/** Like getByte(), but including the (V9968) SP3 flag.
+	  * Used for serialization.
+	  */
+	[[nodiscard]] constexpr uint8_t getFullByte() const {
 		return mode;
 	}
 
@@ -139,14 +165,15 @@ public:
 	  */
 	[[nodiscard]] constexpr bool isPlanar() const {
 		// TODO: Is the display mode check OK? Profile undefined modes.
-		return (mode & 0x14) == 0x14;
+		// Note: in V9968 sprite mode 3 the VRAM layout is flat.
+		return (mode & (0x14 | SP3)) == 0x14;
 	}
 
 	/** Are sprite pixels narrow?
 	  */
 	[[nodiscard]] constexpr bool isSpriteNarrow() const {
 		// TODO: Check what happens to sprites in Graphic5 + YJK/YAE.
-		return mode == GRAPHIC5;
+		return getByte() == GRAPHIC5;
 	}
 
 	/** Get the sprite mode of this display mode.
@@ -156,6 +183,11 @@ public:
 	  *     2 means sprite mode 2 (MSX2 display modes).
 	  */
 	[[nodiscard]] constexpr int getSpriteMode(bool isMSX1) const {
+		if (isSpriteMode3()) {
+			// V9968: sprite mode 3 replaces mode 1/2 in all
+			// non-text modes.
+			return isTextMode() ? 0 : 3;
+		}
 		switch (getBase()) {
 		case GRAPHIC1: case MULTICOLOR: case GRAPHIC2:
 			return 1;
@@ -180,7 +212,7 @@ public:
 	[[nodiscard]] constexpr unsigned getLineWidth() const {
 		// Note: Testing "mode" instead of "base mode" ensures that YJK
 		//       modes are treated as 256 pixels wide.
-		return mode == one_of(TEXT2, GRAPHIC5, GRAPHIC6)
+		return getByte() == one_of(TEXT2, GRAPHIC5, GRAPHIC6)
 			? 512
 			: 256;
 	}

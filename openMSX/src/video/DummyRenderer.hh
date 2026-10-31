@@ -28,6 +28,7 @@ public:
 	void updateBlinkBackgroundColor(uint8_t color, EmuTime time) override;
 	void updateBlinkState(bool enabled, EmuTime time) override;
 	void updatePalette(unsigned index, int grb, EmuTime time) override;
+	void updatePalette15(unsigned index, int rgb, EmuTime time) override;
 	void updateVerticalScroll(int scroll, EmuTime time) override;
 	void updateHorizontalScrollLow(uint8_t scroll, EmuTime time) override;
 	void updateHorizontalScrollHigh(uint8_t scroll, EmuTime time) override;

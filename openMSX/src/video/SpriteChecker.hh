@@ -47,7 +47,37 @@ public:
 		  * Other bits are undefined.
 		  */
 		uint8_t colorAttrib;
+		/** V9968: palette set (upper 4 bits of the palette index),
+		  * sprite mode 2 with EPAL=1 only.
+		  */
+		uint8_t paletteSet = 0;
 	};
+
+	/** V9968 sprite mode 3: one line of one sprite plane. */
+	struct SpriteInfo3 {
+		uint64_t pattern; // 16 dots x 4 bits, leftmost dot in the upper nibble
+		int16_t x;        // X coordinate (10 bits, sign extended)
+		uint16_t width;   // MGX, number of display dots (1..256)
+		uint8_t paletteSet;
+		uint8_t transparency; // TP: 0 = opaque .. 3 = 75% background
+		bool reverseX;    // RVX
+		/** Color code of the dot that is displayed 'offset' dots
+		  * (0 <= offset < width) from the left edge of the sprite. */
+		[[nodiscard]] uint8_t dotAt(unsigned offset) const {
+			unsigned s = scaleSample(offset, width, 0);
+			if (reverseX) s = 15 - s;
+			return uint8_t((pattern >> (60 - 4 * s)) & 0x0F);
+		}
+	};
+
+	/** V9968 sprite mode 3 scaling: which pattern dot/line (0 ..
+	  * (16 << sizeShift) - 1) is shown 'offset' display dots/lines into
+	  * a sprite that is displayed 'magnified' (256 for MG=0) dots/lines
+	  * large. Same calculation as the V9968 RTL (vdp_sprite_divide_table.v):
+	  * offset * (16 << sizeShift) / magnified approximated with a
+	  * reciprocal table, clamped at the edge of the pattern.
+	  */
+	[[nodiscard]] static unsigned scaleSample(unsigned offset, unsigned magnified, unsigned sizeShift);
 
 	static constexpr SpritePattern doublePattern(SpritePattern a)
 	{
@@ -241,6 +271,10 @@ public:
 	  * @param time Moment in emulated time the new frame starts.
 	  */
 	void frameStart(EmuTime time) {
+		if (vdp.isSpritePriorityShuffle()) {
+			// V9968 SPS: the priority order rotates every frame.
+			spsStart = (spsStart + (planar ? 18 : 17)) & 63;
+		}
 		frameStartTime.reset(time);
 		currentLine = 0;
 		earlyCollisionLine = -1;
@@ -281,6 +315,14 @@ public:
 		return subspan(spriteBuffer[line], 0, spriteCount[line]);
 	}
 
+	/** V9968 sprite mode 3: get the sprites to be displayed on 'line',
+	  * in priority order (highest priority first). */
+	[[nodiscard]] std::span<const SpriteInfo3> getSprites3(int line) const {
+		line--;
+		if (line < 0) return {};
+		return subspan(spriteBuffer3[line], 0, spriteCount[line]);
+	}
+
 	// VRAMObserver implementation:
 
 	void updateVRAM(unsigned /*offset*/, EmuTime time) override {
@@ -311,6 +353,10 @@ private:
 			// An alternative is to have a planar and non-planar
 			// updateSprites2 method.
 			break;
+		case 3: // V9968
+			updateSpritesMethod = &SpriteChecker::updateSprites3;
+			planar = false;
+			break;
 		default:
 			UNREACHABLE;
 		}
@@ -323,6 +369,32 @@ private:
 	/** Calculate sprite patterns for sprite mode 2.
 	  */
 	void updateSprites2(int limit);
+
+	/** Calculate sprite patterns for (V9968) sprite mode 3.
+	  */
+	void updateSprites3(int limit);
+
+	/** V9968: max number of sprites per line in mode 1/2 (S16). */
+	[[nodiscard]] int getSpriteLimit(int mode) const {
+		if (vdp.isSprite16PerLine()) return 16;
+		return (mode == 1) ? 4 : 8;
+	}
+	/** Offset between the absolute line number and the line in the
+	  * sprite coordinate system. V9968 SVNS: not affected by R#23. */
+	[[nodiscard]] int getDisplayDelta() const {
+		int scroll = vdp.isSpriteNonR23() ? 0 : vdp.getVerticalScroll();
+		return scroll - vdp.getLineZero();
+	}
+	/** V9968 SPS: the plane that is checked as k-th (out of 'num') on
+	  * this frame. Without SPS this is simply 'k'. */
+	[[nodiscard]] int getPlane(int k, int num) const {
+		if (!vdp.isSpritePriorityShuffle()) return k;
+		if (planar) {
+			// Graphic 6/7 mode 2 (attributes are fetched in pairs)
+			return (spsStart + 38 * (k >> 1) + (k & 1)) & (num - 1);
+		}
+		return (spsStart + 19 * k) & (num - 1);
+	}
 
 	/** Calculates a sprite pattern.
 	  * @param patternNr Number of the sprite pattern [0..255].
@@ -391,6 +463,9 @@ private:
 	  * nullopt if none. The line must have been filled by fillSprites2().
 	  */
 	[[nodiscard]] std::optional<int> findCollision2(int line) const;
+	FillResult fillSprites3(int minLine, int maxLine);
+	void checkSprites3(int minLine, int maxLine);
+	[[nodiscard]] std::optional<int> findCollision3(int line) const;
 
 	/** Result of calcStatusEarly().
 	  */
@@ -453,6 +528,11 @@ private:
 	  * display line.
 	  */
 	std::array<std::array<SpriteInfo, 32 + 1>, VDP::NUM_LINES_MAX> spriteBuffer; // +1 for sentinel
+	/** V9968 sprite mode 3 (up to 64 sprites on a line when the sprite
+	  * limit is disabled). */
+	std::array<std::array<SpriteInfo3, 64>, VDP::NUM_LINES_MAX> spriteBuffer3;
+	/** V9968 SPS: first plane in the (rotating) priority order. */
+	int spsStart = 0;
 
 	/** Buffer containing the number of sprites that are visible
 	  * on each display line.

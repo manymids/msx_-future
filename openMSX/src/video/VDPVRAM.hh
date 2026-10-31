@@ -251,12 +251,14 @@ public:
 		assert((size & 1) == 0);
 		unsigned endIndex = index + size - 1;
 		unsigned areaBits = Math::floodRight(index ^ endIndex);
-		areaBits = ((areaBits << 16) | (areaBits >> 1)) & 0x1FFFF & sizeMask;
+		areaBits = ((areaBits << 16) | ((areaBits & 0x1FFFF) >> 1)) & 0x1FFFF & sizeMask;
 		(void)areaBits;
 		assert((areaBits & effectiveBaseMask) == areaBits);
 		assert((areaBits & ~indexMask)        == areaBits);
 		assert(isEnabled());
-		unsigned addr = effectiveBaseMask & (indexMask | (index >> 1));
+		// Note: A17 (V9968 256kB VRAM) is not part of the interleave.
+		unsigned addr = effectiveBaseMask &
+			(indexMask | (index & ~0x1FFFFu) | ((index & 0x1FFFF) >> 1));
 		const uint8_t* ptr0 = &data[addr | 0x00000];
 		const uint8_t* ptr1 = &data[addr | 0x10000];
 		return {std::span<const uint8_t, size / 2>{ptr0, size / 2},
@@ -276,7 +278,7 @@ public:
 	  */
 	[[nodiscard]] uint8_t readPlanar(unsigned index) const {
 		assert(isEnabled());
-		index = ((index & 1) << 16) | ((index & 0x1FFFE) >> 1);
+		index = (index & ~0x1FFFFu) | ((index & 1) << 16) | ((index & 0x1FFFE) >> 1);
 		unsigned addr = effectiveBaseMask & index;
 		return data[addr];
 	}
@@ -552,6 +554,13 @@ public:
 	  */
 	[[nodiscard]] unsigned getSize() const {
 		return actualSize;
+	}
+
+	/** Address mask of the VRAM that can be displayed by bitmap modes:
+	  * 128kB, or 256kB for the V9968.
+	  */
+	[[nodiscard]] unsigned bitmapMask() const {
+		return (actualSize == 256 * 1024) ? 0x3FFFF : 0x1FFFF;
 	}
 
 	/** Necessary because of circular dependencies.

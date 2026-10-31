@@ -39,6 +39,7 @@ TODO:
 #include "narrow.hh"
 #include "one_of.hh"
 #include "unreachable.hh"
+#include "xrange.hh"
 
 #include <algorithm>
 #include <cassert>
@@ -88,6 +89,18 @@ static constexpr int CPU_READ_SAMPLE_DELAY = 9;
 static constexpr int SLOT_TABLE_START_LEAD = VDP::TICKS_PER_LINE + 202 - 162;
 static constexpr int SLOT_TABLE_END_LEAD = 202 - 162;
 
+/** Convert a V9938 palette value (GRB 3:3:3, format of the palette
+  * registers) to a 15-bit RGB value. The 3 bit components are expanded
+  * as {v[2:0], v[2:1]}, like the V9958/V9968 do. */
+static constexpr uint16_t grbToRgb15(uint16_t grb)
+{
+	auto exp = [](unsigned v) { return (v << 2) | (v >> 1); };
+	unsigned r = exp((grb >> 4) & 7);
+	unsigned g = exp((grb >> 8) & 7);
+	unsigned b = exp((grb >> 0) & 7);
+	return uint16_t((r << 10) | (g << 5) | b);
+}
+
 static constexpr int DUMMY_WINDOW_LO = 18;
 static constexpr int DUMMY_WINDOW_HI = 22;
 
@@ -127,6 +140,7 @@ VDP::VDP(const DeviceConfig& config)
 	, msxX512PosInfo   (*this)
 	, frameStartTime(getCurrentTime())
 	, irqVertical  (getMotherBoard(), getName() + ".IRQvertical",   config)
+	, irqCommandEnd(getMotherBoard(), getName() + ".IRQcommandEnd", config)
 	, irqHorizontal(getMotherBoard(), getName() + ".IRQhorizontal", config)
 	, lineCountResetSyncTime(getCurrentTime())
 	, displayStartSyncTime(getCurrentTime())
@@ -180,6 +194,7 @@ VDP::VDP(const DeviceConfig& config)
 	else if (versionString == "TMS9129") version = TMS9129;
 	else if (versionString == "V9938") version = V9938;
 	else if (versionString == "V9958") version = V9958;
+	else if (versionString == "V9968") version = V9968;
 	else if (versionString == "YM2220PAL") version = YM2220PAL;
 	else if (versionString == "YM2220NTSC") version = YM2220NTSC;
 	else throw MSXException("Unknown VDP version \"", versionString, '"');
@@ -214,11 +229,28 @@ VDP::VDP(const DeviceConfig& config)
 	};
 	controlRegMask = isMSX1VDP() ? 0x07 : 0x3F;
 	controlValueMasks = isMSX1VDP() ? VALUE_MASKS_MSX1 : VALUE_MASKS_MSX2;
-	if (version == V9958) {
+	if (version == one_of(V9958, V9968)) {
 		// Enable V9958-specific control registers.
 		controlValueMasks[25] = 0x7F;
 		controlValueMasks[26] = 0x3F;
 		controlValueMasks[27] = 0x07;
+	}
+	if (version == V9968) {
+		// V9968: A17 in the table base registers and in R#14, a full
+		// 8-bit palette pointer, the extended registers R#20/R#21 and
+		// the SPS bit in R#25. Writes to bits that only exist in
+		// extended mode are filtered in changeRegisterV9968().
+		controlValueMasks[2]  = 0xFF; // A17-A10
+		controlValueMasks[4]  = 0x7F; // A17-A11
+		controlValueMasks[6]  = 0x7F; // A17-A11
+		controlValueMasks[10] = 0x0F; // A17-A14
+		controlValueMasks[11] = 0x07; // A17-A15
+		controlValueMasks[14] = 0x0F; // A17-A14
+		controlValueMasks[16] = 0xFF; // palette pointer (EPAL=1)
+		controlValueMasks[20] = 0xFF; // S16 CEIE FIL EPAL SP3 ILNS SVNS HS
+		controlValueMasks[21] = 0xFF; // fixed 0x3A | V58
+		controlValueMasks[22] = 0x00; // not implemented
+		controlValueMasks[25] = 0xFF; // SPS CMD VDS YAE YJK WTE MSK SP2
 	}
 
 	resetInit(); // must be done early to avoid UMRs
@@ -226,8 +258,11 @@ VDP::VDP(const DeviceConfig& config)
 	// Video RAM.
 	EmuTime time = getCurrentTime();
 	unsigned vramSize =
-		(isMSX1VDP() ? 16 : config.getChildDataAsInt("vram", 0));
-	if (vramSize != one_of(16u, 64u, 128u, 192u)) {
+		(isMSX1VDP() ? 16 : config.getChildDataAsInt("vram", isV9968() ? 256 : 0));
+	if (isV9968() && (vramSize != 256)) {
+		throw MSXException("The V9968 always has 256kB VRAM.");
+	}
+	if (vramSize != one_of(16u, 64u, 128u, 192u, 256u)) {
 		throw MSXException(
 			"VRAM size of ", vramSize, "kB is not supported!");
 	}
@@ -296,8 +331,11 @@ void VDP::resetInit()
 	}
 	// According to page 6 of the V9938 data book the color burst registers
 	// are loaded with these values at power on.
-	controlRegs[21] = 0x3B;
-	controlRegs[22] = 0x05;
+	controlRegs[21] = 0x3B; // V9968: fixed bits 0x3A | V58=1 (compatible mode)
+	if (isV9968()) {
+		controlRegs[8] = 0x08; // V9968 reset value: VR=1
+	}
+	controlRegs[22] = isV9968() ? 0x00 : 0x05;
 	// Note: frameStart is the actual place palTiming is written, but it
 	//       can be read before frameStart is called.
 	//       TODO: Clean up initialisation sequence.
@@ -332,12 +370,16 @@ void VDP::resetInit()
 
 	// Init status registers.
 	statusReg0 = 0x00;
-	statusReg1 = (version == V9958 ? 0x04 : 0x00);
+	statusReg1 = (hasYJK() ? 0x04 : 0x00); // V9968 compatible mode: same ID as V9958
 	statusReg2 = 0x0C;
 
 	// Update IRQ to reflect new register values.
 	irqVertical.reset();
 	irqHorizontal.reset();
+	irqCommandEnd.reset();
+	lockExtReg = true;
+	cmdEndFlag = false;
+	paletteExtPhase = 0;
 
 	// From appendix 8 of the V9938 data book (page 148).
 	const std::array<uint16_t, 16> V9938_PALETTE = {
@@ -346,6 +388,12 @@ void VDP::resetInit()
 	};
 	// Init the palette.
 	palette = V9938_PALETTE;
+	// V9968: the 256-entry palette is initialized with the 16 default
+	// colors repeated (this is what the V9968 RTL does; the data book
+	// only guarantees entries 0-15).
+	for (auto i : xrange(256)) {
+		palette15[i] = grbToRgb15(V9938_PALETTE[i & 15]);
+	}
 }
 
 void VDP::resetMasks(EmuTime time)
@@ -392,6 +440,9 @@ void VDP::reset(EmuTime time)
 	resetInit();
 	spriteChecker->reset(time);
 	cmdEngine->reset(time);
+	// (on V9968, resetting the command engine "finishes" a STOP command)
+	cmdEndFlag = false;
+	irqCommandEnd.reset();
 	renderer->reInit();
 
 	// Tell the subsystems of the new mask values.
@@ -524,10 +575,12 @@ int VDP::getScrollBurstTicks(EmuTime time) const
 
 void VDP::execSetMode(EmuTime time)
 {
-	updateDisplayMode(
-		DisplayMode(controlRegs[0], controlRegs[1], controlRegs[25]),
-		getCmdBit(),
-		time);
+	updateDisplayMode(calcDisplayMode(), getCmdBit(), time);
+}
+
+DisplayMode VDP::calcDisplayMode() const
+{
+	return {controlRegs[0], controlRegs[1], controlRegs[25], isSpriteMode3()};
 }
 
 void VDP::execSetBlank(EmuTime time)
@@ -691,8 +744,11 @@ void VDP::scheduleHScan(EmuTime time)
 	// reset, so the match sits at a fixed distance from the display start,
 	// possibly in the top border of the next frame. If that moment lies at
 	// or after the next reset, the counter never gets there.
+	// V9968 ILNS: line number is absolute (not affected by R#23).
+	int intLine = isLineIntNonR23() ? controlRegs[19]
+	                                : ((controlRegs[19] - controlRegs[23]) & 0xFF);
 	horizontalScanOffset = displayStart - (100 + 102)
-		+ ((controlRegs[19] - controlRegs[23]) & 0xFF) * TICKS_PER_LINE
+		+ intLine * TICKS_PER_LINE
 		+ getRightBorder();
 	if (horizontalScanOffset < 0) {
 		// Before this frame, so already behind us. (Possible while the
@@ -738,7 +794,8 @@ void VDP::frameStart(EmuTime time)
 	// TODO: Interlace is effectuated in border height, according to
 	//       the data book. Exactly when is the fixation point?
 	palTiming = (controlRegs[9] & 0x02) != 0;
-	interlaced = !isFastBlinkEnabled() && ((controlRegs[9] & 0x08) != 0);
+	interlaced = !isFastBlinkEnabled() &&
+	             (((controlRegs[9] & 0x08) != 0) || isFlatInterlace());
 
 	// Blinking.
 	if ((blinkCount != 0) && !isFastBlinkEnabled()) { // counter active?
@@ -808,6 +865,11 @@ void VDP::writeIO(uint16_t port, uint8_t value, EmuTime time_)
 	}
 
 	assert(isInsideFrame(time));
+	if (isV9968() && ((port & 0x07) == 4)) {
+		// V9968 port #4: interrupt flag clear + LockExtReg
+		writePort4(value, time);
+		return;
+	}
 	switch (port & (isMSX1VDP() ? 0x01 : 0x03)) {
 	case 0: // VRAM data write
 		vramWrite(value, time);
@@ -859,9 +921,30 @@ void VDP::writeIO(uint16_t port, uint8_t value, EmuTime time_)
 		}
 		break;
 	case 2: // Palette data write
+		if (isV9968() && isExtendedPalette()) {
+			// V9968 extended format (EPAL=1): 3 bytes R, G, B
+			// (5 bits each), 8-bit auto-incremented pointer.
+			if (paletteExtPhase < 2) {
+				paletteExtData[paletteExtPhase++] = value & 0x1F;
+			} else {
+				paletteExtPhase = 0;
+				unsigned index = controlRegs[16];
+				auto rgb = uint16_t((paletteExtData[0] << 10) |
+				                    (paletteExtData[1] <<  5) |
+				                    (value & 0x1F));
+				setPalette15(index, rgb, time);
+				controlRegs[16] = uint8_t(index + 1);
+			}
+			break;
+		}
 		if (paletteDataStored) {
 			unsigned index = controlRegs[16];
 			uint16_t grb = ((value << 8) | dataLatch) & 0x777;
+			if (isV9968()) {
+				// EPAL=0: only entries 0-15 can be written.
+				index &= 0x0F;
+				setPalette15(index, grbToRgb15(grb), time);
+			}
 			setPalette(index, grb, time);
 			controlRegs[16] = (index + 1) & 0x0F;
 			paletteDataStored = false;
@@ -875,7 +958,10 @@ void VDP::writeIO(uint16_t port, uint8_t value, EmuTime time_)
 		// TODO: What happens if reg 17 is written indirectly?
 		//fprintf(stderr, "VDP indirect register write: %02X\n", value);
 		uint8_t regNr = controlRegs[17];
-		changeRegister(regNr & 0x3F, value, time);
+		if (!isV9968() || ((regNr & 0x3F) != 17)) {
+			// V9968: R#17 itself can only be written directly.
+			changeRegister(regNr & 0x3F, value, time);
+		}
 		if ((regNr & 0x80) == 0) {
 			// Auto-increment.
 			controlRegs[17] = (regNr + 1) & 0x3F;
@@ -905,11 +991,169 @@ uint8_t VDP::peekRegister(unsigned address, EmuTime time) const
 {
 	if (address < 0x20) {
 		return controlRegs[address];
-	} else if (address < 0x2F) {
+	} else if (address < (isV9968() ? 0x3BU : 0x2FU)) {
 		return cmdEngine->peekCmdReg(narrow<uint8_t>(address - 0x20), time);
 	} else {
 		return 0xFF;
 	}
+}
+
+void VDP::setPalette15(unsigned index, uint16_t rgb, EmuTime time)
+{
+	assert(isV9968());
+	if (palette15[index] != rgb) {
+		renderer->updatePalette15(index, rgb, time);
+		palette15[index] = rgb;
+	}
+}
+
+void VDP::writePort4(uint8_t value, EmuTime time)
+{
+	// bit2/1/0 = 1: clear command end / line / frame interrupt flag.
+	if (value & 0x01) {
+		spriteChecker->sync(time);
+		statusReg0 &= ~0x80;
+		irqVertical.reset();
+	}
+	if (value & 0x02) {
+		irqHorizontal.reset();
+	}
+	if (value & 0x04) {
+		cmdEngine->sync(time);
+		cmdEndFlag = false;
+		irqCommandEnd.reset();
+	}
+	// bit7: LockExtReg
+	lockExtReg = (value & 0x80) != 0;
+}
+
+uint8_t VDP::readPort4(EmuTime time) const
+{
+	cmdEngine->sync(time);
+	uint8_t fi = (statusReg0 & 0x80) ? 0x01 : 0x00;
+	uint8_t li = (peekStatusReg(1, time) & 0x01) ? 0x02 : 0x00;
+	uint8_t ci = cmdEndFlag ? 0x04 : 0x00;
+	return uint8_t((lockExtReg ? 0x80 : 0x00) | ci | li | fi);
+}
+
+void VDP::commandEnd(EmuTime /*time*/)
+{
+	if (!isV9968()) return;
+	cmdEndFlag = true;
+	if (isCmdEndIntEnabled()) {
+		irqCommandEnd.set();
+	}
+}
+
+void VDP::changeRegisterV9968(uint8_t reg, uint8_t val, EmuTime time)
+{
+	bool ext = isV9968ExtMode();
+	if (reg >= 32) {
+		if (reg > 58) return; // R#59-R#63 not implemented
+		if (reg == 45) {
+			// bit6 is MXC in compatible mode, XHR in extended mode.
+			cpuExtendedVram = !ext && ((val & 0x40) != 0);
+		}
+		cmdEngine->setCmdReg(reg - 32, val, time);
+		return;
+	}
+
+	switch (reg) {
+	case 2:
+		if (!ext) val &= 0x7F; // A17 is retained as 0
+		break;
+	case 4:
+	case 6:
+		if (!ext) val &= 0x3F;
+		break;
+	case 10:
+		if (!ext) val &= 0x07;
+		break;
+	case 11:
+		if (!ext) val &= 0x03;
+		break;
+	case 14:
+		// VR=0: A17-A14 fixed at 0, compatible mode: A17 masked.
+		if (!(controlRegs[8] & 0x08)) {
+			val = 0;
+		} else if (!ext) {
+			val &= 0x07;
+		}
+		break;
+	case 16:
+		// Writing R#16 restarts the palette write sequence (also when
+		// the value doesn't change).
+		paletteDataStored = false;
+		paletteExtPhase = 0;
+		if (!isExtendedPalette()) val &= 0x0F;
+		break;
+	case 20: {
+		if (lockExtReg) return;
+		uint8_t change = val ^ controlRegs[20];
+		if (!change) return;
+		if (change & 0x01) cmdEngine->sync(time); // HS
+		if (change & (0x02 | 0x80)) spriteChecker->sync(time); // SVNS, S16
+		if (change & (0x10 | 0x20)) { // EPAL, FIL
+			renderer->updateDisplayMode(displayMode, time); // sync
+		}
+		if (change & 0x40) cmdEngine->sync(time); // CEIE
+		controlRegs[20] = val;
+		if (change & 0x08) { // SP3
+			syncAtNextLine(syncSetMode, time);
+		}
+		if (change & (0x10 | 0x20)) {
+			renderer->updateDisplayMode(displayMode, time); // apply
+		}
+		if (change & 0x04) { // ILNS
+			scheduleHScan(time);
+		}
+		if (change & 0x40) { // CEIE
+			if (isCmdEndIntEnabled() && cmdEndFlag) {
+				irqCommandEnd.set();
+			} else {
+				irqCommandEnd.reset();
+			}
+			if (isCmdEndIntEnabled() && cmdEngine->commandInProgress(time)) {
+				scheduleCmdSync(time);
+			}
+		}
+		return;
+	}
+	case 21: {
+		if (lockExtReg) return;
+		val = uint8_t(0x3A | (val & 0x01)); // bit7-1 are fixed
+		uint8_t change = val ^ controlRegs[21];
+		if (!change) return;
+		cmdEngine->sync(time);
+		controlRegs[21] = val;
+		// S#1 ID: 00010 in compatible mode, 00011 in extended mode.
+		statusReg1 = (val & 0x01) ? 0x04 : 0x06;
+		if (val & 0x01) {
+			// Back to compatible mode: clear A17 of all table bases.
+			changeRegisterCommon( 2, controlRegs[ 2] & 0x7F, time);
+			changeRegisterCommon( 4, controlRegs[ 4] & 0x3F, time);
+			changeRegisterCommon( 6, controlRegs[ 6] & 0x3F, time);
+			changeRegisterCommon(10, controlRegs[10] & 0x07, time);
+			changeRegisterCommon(11, controlRegs[11] & 0x03, time);
+		}
+		cmdEngine->updateDisplayMode(displayMode, getCmdBit(), time);
+		return;
+	}
+	case 22:
+	case 24:
+	case 28: case 29: case 30: case 31:
+		return; // not implemented
+	case 25:
+		// SPS can only be written in extended mode.
+		if (!ext) val = uint8_t((val & 0x7F) | (controlRegs[25] & 0x80));
+		if ((val ^ controlRegs[25]) & 0x80) {
+			spriteChecker->sync(time);
+		}
+		break;
+	default:
+		break;
+	}
+	changeRegisterCommon(reg, val, time);
 }
 
 void VDP::setPalette(unsigned index, uint16_t grb, EmuTime time)
@@ -959,6 +1203,18 @@ void VDP::scheduleCpuVramAccess(bool isRead, uint8_t write, EmuTime time)
 	// VDP goes on to lose.
 	if (!isRead) cpuVramData = write;
 
+	if (isV9968()) {
+		// The V9968 (SDRAM + cache) never loses a CPU access: when it is
+		// busy it holds the CPU with WAIT instead. Emulate as an
+		// immediate access.
+		if (pendingCpuAccess) [[unlikely]] {
+			flushCpuVramAccessesV9968(time);
+		}
+		cpuVramReqIsRead = isRead;
+		cpuVramReqData = cpuVramData;
+		executeCpuVramAccess(time);
+		return;
+	}
 	if (isMSX1VDP()) {
 		scheduleTMS99x8VramAccess(isRead, time);
 	} else {
@@ -1135,6 +1391,14 @@ void VDP::execCpuVramDummy(EmuTime time)
 	cmdEngine->stealAccessSlot(time);
 }
 
+void VDP::flushCpuVramAccessesV9968(EmuTime time)
+{
+	while (pendingCpuAccess) {
+		syncCpuVramAccess.removeSyncPoint();
+		execCpuVramAccess(time);
+	}
+}
+
 void VDP::flushCpuVramAccesses(EmuTime time)
 {
 	// Only in 'too_fast_vram_access == ignore' mode, where no access may be
@@ -1153,7 +1417,8 @@ void VDP::executeCpuVramAccess(EmuTime time)
 		// note: also extended VRAM is interleaved,
 		//       because there is only 64kB it's interleaved
 		//       with itself (every byte repeated twice)
-		addr = ((addr << 16) | (addr >> 1)) & 0x1FFFF;
+		// V9968: A17 is not part of the interleave.
+		addr = (addr & 0x20000) | (((addr << 16) | ((addr & 0x1FFFF) >> 1)) & 0x1FFFF);
 	}
 
 	bool doAccess = [&] {
@@ -1181,7 +1446,15 @@ void VDP::executeCpuVramAccess(EmuTime time)
 	}
 
 	vramPointer = (vramPointer + 1) & 0x3FFF;
-	if (vramPointer == 0 && displayMode.isV9938Mode()) {
+	if (isV9968()) {
+		// Wraps at 14 bits in modes with {M5,M4}=00 or when VR=0,
+		// otherwise at 17 bits (compatible mode) or 18 bits (extended).
+		if (vramPointer == 0 && displayMode.isV9938Mode() &&
+		    (controlRegs[8] & 0x08)) {
+			controlRegs[14] = (controlRegs[14] + 1) &
+			                  (isV9968ExtMode() ? 0x0F : 0x07);
+		}
+	} else if (vramPointer == 0 && displayMode.isV9938Mode()) {
 		// In MSX2 video modes, pointer range is 128K.
 		controlRegs[14] = (controlRegs[14] + 1) & 0x07;
 	}
@@ -1300,6 +1573,13 @@ uint8_t VDP::readIO(uint16_t port, EmuTime time_)
 
 	assert(isInsideFrame(time));
 
+	if (isV9968() && ((port & 0x07) == 4)) {
+		// V9968 port #4: interrupt status. Like any read, it aborts a
+		// half-written port #1 pair (same as the V9968 RTL).
+		registerDataStored = false;
+		return readPort4(time);
+	}
+
 	registerDataStored = false; // Abort any port #1 writes in progress.
 
 	switch (port & (isMSX1VDP() ? 0x01 : 0x03)) {
@@ -1323,6 +1603,15 @@ uint8_t VDP::peekIO(uint16_t /*port*/, EmuTime /*time*/) const
 }
 
 void VDP::changeRegister(uint8_t reg, uint8_t val, EmuTime time)
+{
+	if (isV9968()) {
+		changeRegisterV9968(reg, val, time);
+	} else {
+		changeRegisterCommon(reg, val, time);
+	}
+}
+
+void VDP::changeRegisterCommon(uint8_t reg, uint8_t val, EmuTime time)
 {
 	if (reg >= 32) {
 		// MXC belongs to CPU interface;
@@ -1423,7 +1712,9 @@ void VDP::changeRegister(uint8_t reg, uint8_t val, EmuTime time)
 		if (change & 0x02) {
 			syncAtNextLine(syncSetSprites, time);
 		}
-		if (change & 0x08) {
+		if ((change & 0x08) && !isV9968()) {
+			// V9968: VR only affects the CPU address wrap (handled
+			// in executeCpuVramAccess()), there's no DRAM remapping.
 			vram->updateVRMode((val & 0x08) != 0, time);
 		}
 		break;
@@ -1438,6 +1729,7 @@ void VDP::changeRegister(uint8_t reg, uint8_t val, EmuTime time)
 	case 16:
 		// Any half-finished palette loads are aborted.
 		paletteDataStored = false;
+		paletteExtPhase = 0;
 		break;
 	case 18:
 		if (change & 0x0F) {
@@ -1669,9 +1961,14 @@ void VDP::updateSpriteAttributeBase(EmuTime time)
 		return;
 	}
 	unsigned baseMask = (controlRegs[11] << 15) | (controlRegs[5] << 7) | ~(~0u << 7);
-	unsigned indexMask = mode == 1 ? ~0u << 7 : ~0u << 10;
+	// mode 3: 8 bytes x 64 planes, bit 8/7 of the base are an AND mask
+	// with the upper bits of the plane number (like mode 2).
+	unsigned indexMask = (mode == 1) ? ~0u << 7
+	                   : (mode == 3) ? ~0u << 9  // V9968: 64 planes x 8 bytes
+	                                 : ~0u << 10;
 	if (displayMode.isPlanar()) {
-		baseMask = ((baseMask << 16) | (baseMask >> 1)) & 0x1FFFF;
+		unsigned hi = baseMask & ~0x1FFFFu & 0x3FFFF; // V9968 A17
+		baseMask = hi | (((baseMask << 16) | ((baseMask & 0x1FFFF) >> 1)) & 0x1FFFF);
 		indexMask = ((indexMask << 16) | ~(1 << 16)) & (indexMask >> 1);
 	}
 	vram->spriteAttribTable.setMask(baseMask, indexMask, time);
@@ -1683,10 +1980,19 @@ void VDP::updateSpritePatternBase(EmuTime time)
 		vram->spritePatternTable.disable(time);
 		return;
 	}
+	if (displayMode.isSpriteMode3()) {
+		// V9968 sprite mode 3: the pattern sheet address is
+		// 'base + offset' (an addition, not an OR), so the sprite
+		// checker computes the full address itself and reads through
+		// a window that spans the whole VRAM.
+		vram->spritePatternTable.setMask(0x3FFFF, ~0u << 18, time);
+		return;
+	}
 	unsigned baseMask = (controlRegs[6] << 11) | ~(~0u << 11);
 	unsigned indexMask = ~0u << 11;
 	if (displayMode.isPlanar()) {
-		baseMask = ((baseMask << 16) | (baseMask >> 1)) & 0x1FFFF;
+		unsigned hi = baseMask & ~0x1FFFFu & 0x3FFFF; // V9968 A17
+		baseMask = hi | (((baseMask << 16) | ((baseMask & 0x1FFFF) >> 1)) & 0x1FFFF);
 		indexMask = ((indexMask << 16) | ~(1 << 16)) & (indexMask >> 1);
 	}
 	vram->spritePatternTable.setMask(baseMask, indexMask, time);
@@ -2228,6 +2534,7 @@ int VDP::MsxX512PosInfo::calc(EmuTime time) const
 // version 11: added previousCpuSlot, previousCpuSlotIsLate, secondCpuSlot, secondCpuVramReqIsRead
 // version 12: added isSlotTableDisplayArea and its two sync points
 // version 13: added cpuVramReqData, secondCpuVramReqData
+// version 15: added V9968 state
 // version 14: added syncLineCountReset and lineCountResetSyncTime; displayStart
 //             is latched there instead of at frame start
 template<typename Archive>
@@ -2300,7 +2607,7 @@ void VDP::serialize(Archive& ar, unsigned serVersion)
 	}
 	ar.serialize("cpuExtendedVram", cpuExtendedVram,
 	             "displayEnabled",  displayEnabled);
-	uint8_t mode = displayMode.getByte();
+	uint8_t mode = displayMode.getFullByte();
 	ar.serialize("displayMode", mode);
 	displayMode.setByte(mode);
 
@@ -2372,6 +2679,15 @@ void VDP::serialize(Archive& ar, unsigned serVersion)
 		// Right unless a second write was accepted just before saving.
 		cpuVramReqData = cpuVramData;
 		secondCpuVramReqData = cpuVramData;
+	}
+
+	if (ar.versionAtLeast(serVersion, 15)) {
+		ar.serialize("irqCommandEnd",   irqCommandEnd,
+		             "palette15",       palette15,
+		             "paletteExtPhase", paletteExtPhase,
+		             "paletteExtData",  paletteExtData,
+		             "lockExtReg",      lockExtReg,
+		             "cmdEndFlag",      cmdEndFlag);
 	}
 
 	// externalVideo does not need serializing. It is set on load by the

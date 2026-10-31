@@ -56,6 +56,12 @@ public:
 	  */
 	virtual void setPalette(unsigned index, int grb) = 0;
 
+	/** Change an entry in the V9968 256-entry palette.
+	  * @param index The index [0..255] in the palette that changes.
+	  * @param rgb 15-bit color (R<<10 | G<<5 | B).
+	  */
+	virtual void setPalette15(unsigned index, int rgb) = 0;
+
 	/** Changes the background color.
 	  * @param index Palette index of the new background color.
 	  */

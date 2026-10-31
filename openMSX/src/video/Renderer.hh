@@ -101,6 +101,13 @@ public:
 	  */
 	virtual void updatePalette(unsigned index, int grb, EmuTime time) = 0;
 
+	/** Informs the renderer of a V9968 (256 entry, 15-bit) palette change.
+	  * @param index The index [0..255] in the palette that changes.
+	  * @param rgb The new color: bit 14..10 red, 9..5 green, 4..0 blue.
+	  * @param time The moment in emulated time this change occurs.
+	  */
+	virtual void updatePalette15(unsigned index, int rgb, EmuTime time) = 0;
+
 	/** Informs the renderer of a vertical scroll change.
 	  * @param scroll The new scroll value.
 	  * @param time The moment in emulated time this change occurs.

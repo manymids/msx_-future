@@ -1317,6 +1317,9 @@
     <ClCompile Include="$(OpenMSXSrcDir)\video\VDPCmdEngine.cc">
       <Filter>video</Filter>
     </ClCompile>
+    <ClCompile Include="$(OpenMSXSrcDir)\video\VDPCmdEngineV9968.cc">
+      <Filter>video</Filter>
+    </ClCompile>
     <ClCompile Include="$(OpenMSXSrcDir)\video\VDPAccessSlots.cc">
       <Filter>video</Filter>
     </ClCompile>

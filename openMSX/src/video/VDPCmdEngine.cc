@@ -725,7 +725,9 @@ using TNotOp = TransparentOp<NotOp>;
 void VDPCmdEngine::setStatusChangeTime(EmuTime t)
 {
 	statusChangeTime = t;
-	if ((t != EmuTime::infinity()) && (executingProbe.anyObservers() || cmdProbe.anyObservers())) {
+	if ((t != EmuTime::infinity()) &&
+	    (executingProbe.anyObservers() || cmdProbe.anyObservers() ||
+	     vdp.needCmdEndSync())) {
 		vdp.scheduleCmdSync(t);
 	}
 }
@@ -1796,6 +1798,7 @@ VDPCmdEngine::VDPCmdEngine(VDP& vdp_, CommandController& commandController)
 		"Is the V99x8 VDP is currently executing a command",
 		false)
 	, hasExtendedVRAM(vram.getSize() == (192 * 1024))
+	, v9968(vdp_.isV9968())
 {
 }
 
@@ -1806,6 +1809,13 @@ void VDPCmdEngine::reset(EmuTime time)
 	}
 	status = 0;
 	scrMode = -1;
+	if (v9968) {
+		VX = VY = 0;
+		WSX = WSY = 0;
+		WEX = 0x1FF;
+		WEY = 0x7FF;
+		fontAddr = 0;
+	}
 
 	updateDisplayMode(vdp.getDisplayMode(), vdp.getCmdBit(), time);
 }
@@ -1815,6 +1825,14 @@ void VDPCmdEngine::setCmdReg(uint8_t index, uint8_t value, EmuTime time)
 	sync(time);
 	if (CMD && (index != 12)) {
 		cmdInProgressCallback.execute(index, value);
+	}
+	if (v9968) {
+		setCmdRegV9968(index, value);
+		if (index == 0x0E) {
+			CMD = value;
+			executeCommand(time);
+		}
+		return;
 	}
 	switch (index) {
 	case 0x00: // source X low
@@ -1881,6 +1899,7 @@ void VDPCmdEngine::setCmdReg(uint8_t index, uint8_t value, EmuTime time)
 uint8_t VDPCmdEngine::peekCmdReg(uint8_t index, EmuTime time)
 {
 	sync(time);
+	if (v9968) return peekCmdRegV9968(index);
 	switch (index) {
 	case 0x00: return narrow_cast<uint8_t>(SX & 0xFF);
 	case 0x01: return narrow_cast<uint8_t>(SX >> 8);
@@ -1928,7 +1947,7 @@ void VDPCmdEngine::updateDisplayMode(DisplayMode mode, bool cmdBit, EmuTime time
 
 	if (newScrMode != scrMode) {
 		sync(time);
-		if (CMD) {
+		if (CMD && !v9968) {
 			// VDP mode switch while command in progress
 			if (newScrMode == -1) {
 				// TODO: For now abort cmd in progress,
@@ -1944,6 +1963,15 @@ void VDPCmdEngine::updateDisplayMode(DisplayMode mode, bool cmdBit, EmuTime time
 
 void VDPCmdEngine::executeCommand(EmuTime time)
 {
+	if (v9968) {
+		// store a copy of the start registers
+		lastSX = SX; lastSY = SY;
+		lastDX = DX; lastDY = DY;
+		lastNX = NX; lastNY = NY;
+		lastCOL = COL; lastARG = ARG; lastCMD = CMD;
+		startV9968(time);
+		return;
+	}
 	// V9938 ops only work in SCREEN 5-8.
 	// V9958 ops work in non SCREEN 5-8 when CMD bit is set
 	if (scrMode < 0) {
@@ -2032,6 +2060,10 @@ void VDPCmdEngine::executeCommand(EmuTime time)
 
 void VDPCmdEngine::sync2(EmuTime time)
 {
+	if (v9968) {
+		executeV9968(time);
+		return;
+	}
 	switch ((scrMode << 8) | CMD) {
 	case 0x000: case 0x100: case 0x200: case 0x300: case 0x400:
 	case 0x001: case 0x101: case 0x201: case 0x301: case 0x401:
@@ -2593,6 +2625,7 @@ void VDPCmdEngine::sync2(EmuTime time)
 
 void VDPCmdEngine::commandDone(EmuTime time)
 {
+	if (v9968) vdp.commandEnd(time);
 	// Note: TR is not reset yet; it is reset when S#2 is read next.
 	status &= ~CE;
 	executingProbe = false;
@@ -2836,10 +2869,36 @@ void VDPCmdEngine::serialize(Archive& ar, unsigned version)
 
 	if constexpr (Archive::IS_LOADER) {
 		if (CMD & 0xF0) {
-			assert(scrMode >= 0);
+			assert(v9968 || scrMode >= 0);
 		} else {
 			CMD = 0; // see note above
 		}
+	}
+
+	if (ar.versionAtLeast(version, 5) && v9968) {
+		ar.serialize("VX",        VX,
+		             "VY",        VY,
+		             "WSX",       WSX,
+		             "WSY",       WSY,
+		             "WEX",       WEX,
+		             "WEY",       WEY,
+		             "fontAddr",  fontAddr,
+		             "fmt",       v9968Fmt,
+		             "big",       v9968Big,
+		             "planar",    v9968Planar,
+		             "xhr",       v9968XHR,
+		             "lrmmX",     lrmmX,
+		             "lrmmY",     lrmmY,
+		             "lrmmX2",    lrmmX2,
+		             "lrmmY2",    lrmmY2,
+		             "fgColor",   fgColor,
+		             "bitIdx",    bitIdx,
+		             "fontByte",  fontByte,
+		             "linesDone", linesDone,
+		             "charIdx",   charIdx,
+		             "charDX",    charDX,
+		             "charDY",    charDY,
+		             "nyTotal",   nyTotal);
 	}
 
 	if (ar.versionAtLeast(version, 4)) {

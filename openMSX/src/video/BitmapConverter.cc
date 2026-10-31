@@ -15,10 +15,12 @@ namespace openmsx {
 BitmapConverter::BitmapConverter(
 		std::span<const Pixel, 16 * 2> palette16_,
 		std::span<const Pixel, 256>    palette256_,
-		std::span<const Pixel, 32768>  palette32768_)
+		std::span<const Pixel, 32768>  palette32768_,
+		std::span<const Pixel, 256>    paletteExt_)
 	: palette16(palette16_)
 	, palette256(palette256_)
 	, palette32768(palette32768_)
+	, paletteExt(paletteExt_)
 {
 }
 
@@ -208,9 +210,10 @@ void BitmapConverter::renderGraphic7(
 	std::span<const uint8_t, 128> vramPtr1) const
 {
 	Pixel* __restrict pixelPtr = buf.data();
+	const auto& pal = extPalette ? paletteExt : palette256;
 	for (auto i : xrange(128)) {
-		pixelPtr[2 * i + 0] = palette256[vramPtr0[i]];
-		pixelPtr[2 * i + 1] = palette256[vramPtr1[i]];
+		pixelPtr[2 * i + 0] = pal[vramPtr0[i]];
+		pixelPtr[2 * i + 1] = pal[vramPtr1[i]];
 	}
 }
 

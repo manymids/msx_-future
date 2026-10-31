@@ -14,6 +14,7 @@ TODO:
 
 #include "BooleanSetting.hh"
 #include "serialize.hh"
+#include "xrange.hh"
 
 #include <algorithm>
 #include <bit>
@@ -105,10 +106,12 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites1(int minLine, int ma
 	// Calculate display line.
 	// This is the line sprites are checked at; the line they are displayed
 	// at is one lower.
-	int displayDelta = vdp.getVerticalScroll() - vdp.getLineZero();
+	int displayDelta = getDisplayDelta();
 
 	// Get sprites for this line and detect 5th sprite if any.
 	bool limitSprites = limitSpritesSetting.getBoolean();
+	int spriteLimit = getSpriteLimit(1); // 4, V9968 S16: 16
+	bool sps = vdp.isSpritePriorityShuffle(); // V9968
 	int size = vdp.getSpriteSize();
 	bool mag = vdp.isSpriteMag();
 	int magSize = (mag + 1) * size;
@@ -117,10 +120,11 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites1(int minLine, int ma
 	int fifthSpriteNum  = -1;  // no 5th sprite detected yet
 	int fifthSpriteLine = 999; // larger than any possible valid line
 
-	int sprite = 0;
-	for (/**/; sprite < 32; ++sprite) {
+	int k = 0;
+	for (/**/; k < 32; ++k) {
+		int sprite = getPlane(k, 32);
 		int y = attributePtr[4 * sprite + 0];
-		if (y == 208) break;
+		if ((y == 208) && !sps) break;
 
 		for (int line = minLine; line < maxLine; ++line) { // 'line' changes in loop
 			// Calculate line number within the sprite.
@@ -133,7 +137,7 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites1(int minLine, int ma
 			}
 
 			auto visibleIndex = spriteCount[line];
-			if (visibleIndex == 4) {
+			if (visibleIndex == spriteLimit) {
 				// Find earliest line where this condition occurs.
 				if (line < fifthSpriteLine && line != earlySpriteLine) {
 					fifthSpriteLine = line;
@@ -154,7 +158,7 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites1(int minLine, int ma
 			spriteCount[line] = visibleIndex + 1;
 		}
 	}
-	return {.nthSprite = fifthSpriteNum, .numSprites = sprite};
+	return {.nthSprite = fifthSpriteNum, .numSprites = k};
 }
 
 inline void SpriteChecker::checkSprites1(int minLine, int maxLine)
@@ -222,7 +226,7 @@ std::optional<int> SpriteChecker::findCollision1(int line) const
 	bool can0collide = vdp.canSpriteColor0Collide();
 	int magSize = (vdp.isSpriteMag() + 1) * vdp.getSpriteSize();
 	int minXCollision = 999; // no collision
-	for (int i = std::min<int>(4, spriteCount[line]); --i >= 1; /**/) {
+	for (int i = std::min<int>(getSpriteLimit(1), spriteCount[line]); --i >= 1; /**/) {
 		auto color1 = spriteBuffer[line][i].colorAttrib & 0xf;
 		if (!can0collide && (color1 == 0)) continue;
 		int x_i = spriteBuffer[line][i].x;
@@ -282,10 +286,13 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites2(int minLine, int ma
 	// Calculate display line.
 	// This is the line sprites are checked at; the line they are displayed
 	// at is one lower.
-	int displayDelta = vdp.getVerticalScroll() - vdp.getLineZero();
+	int displayDelta = getDisplayDelta();
 
 	// Get sprites for this line and detect 5th sprite if any.
 	bool limitSprites = limitSpritesSetting.getBoolean();
+	int spriteLimit = getSpriteLimit(2); // 8, V9968 S16: 16
+	bool sps = vdp.isSpritePriorityShuffle(); // V9968
+	bool epal = vdp.isExtendedPalette(); // V9968 palette sets
 	int size = vdp.getSpriteSize();
 	bool mag = vdp.isSpriteMag();
 	int magSize = (mag + 1) * size;
@@ -295,14 +302,15 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites2(int minLine, int ma
 
 	// Because it gave a measurable performance boost, we duplicated the
 	// code for planar and non-planar modes.
-	int sprite = 0;
+	int k = 0;
 	if (planar) {
 		auto [attributePtr0, attributePtr1] =
 			vram.spriteAttribTable.getReadAreaPlanar<32 * 4>(512);
 		// TODO: Verify CC implementation.
-		for (/**/; sprite < 32; ++sprite) {
+		for (/**/; k < 32; ++k) {
+			int sprite = getPlane(k, 32);
 			int y = attributePtr0[2 * sprite + 0];
-			if (y == 216) break;
+			if ((y == 216) && !sps) break;
 
 			for (int line = minLine; line < maxLine; ++line) { // 'line' changes in loop
 				// Calculate line number within the sprite.
@@ -315,7 +323,7 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites2(int minLine, int ma
 				}
 
 				auto visibleIndex = spriteCount[line];
-				if (visibleIndex == 8) {
+				if (visibleIndex == spriteLimit) {
 					// Find earliest line where this condition occurs.
 					if (line < ninthSpriteLine && line != earlySpriteLine) {
 						ninthSpriteLine = line;
@@ -335,6 +343,7 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites2(int minLine, int ma
 				sip.x = attributePtr1[2 * sprite + 0];
 				if (colorAttrib & 0x80) sip.x -= 32;
 				sip.colorAttrib = colorAttrib;
+				sip.paletteSet = epal ? (attributePtr1[2 * sprite + 1] & 0x0F) : 0;
 
 				// set sentinel (see below)
 				spriteBuffer[line][visibleIndex + 1].colorAttrib = 0;
@@ -345,9 +354,10 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites2(int minLine, int ma
 		auto attributePtr0 =
 			vram.spriteAttribTable.getReadArea<32 * 4>(512);
 		// TODO: Verify CC implementation.
-		for (/**/; sprite < 32; ++sprite) {
+		for (/**/; k < 32; ++k) {
+			int sprite = getPlane(k, 32);
 			int y = attributePtr0[4 * sprite + 0];
-			if (y == 216) break;
+			if ((y == 216) && !sps) break;
 
 			for (int line = minLine; line < maxLine; ++line) { // 'line' changes in loop
 				// Calculate line number within the sprite.
@@ -360,7 +370,7 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites2(int minLine, int ma
 				}
 
 				auto visibleIndex = spriteCount[line];
-				if (visibleIndex == 8) {
+				if (visibleIndex == spriteLimit) {
 					// Find earliest line where this condition occurs.
 					if (line < ninthSpriteLine && line != earlySpriteLine) {
 						ninthSpriteLine = line;
@@ -385,6 +395,7 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites2(int minLine, int ma
 				sip.x = attributePtr0[4 * sprite + 1];
 				if (colorAttrib & 0x80) sip.x -= 32;
 				sip.colorAttrib = colorAttrib;
+				sip.paletteSet = epal ? (attributePtr0[4 * sprite + 3] & 0x0F) : 0;
 
 				// Set sentinel. Sentinel is actually only
 				// needed for sprites with CC=1.
@@ -399,7 +410,7 @@ inline SpriteChecker::FillResult SpriteChecker::fillSprites2(int minLine, int ma
 			}
 		}
 	}
-	return {.nthSprite = ninthSpriteNum, .numSprites = sprite};
+	return {.nthSprite = ninthSpriteNum, .numSprites = k};
 }
 
 inline void SpriteChecker::checkSprites2(int minLine, int maxLine)
@@ -469,7 +480,7 @@ std::optional<int> SpriteChecker::findCollision2(int line) const
 	int magSize = (vdp.isSpriteMag() + 1) * vdp.getSpriteSize();
 	int minXCollision = 999; // no collision
 	std::span<const SpriteInfo, 32 + 1> visibleSprites = spriteBuffer[line];
-	for (int i = std::min<int>(8, spriteCount[line]); --i >= 1; /**/) {
+	for (int i = std::min<int>(getSpriteLimit(2), spriteCount[line]); --i >= 1; /**/) {
 		auto colorAttrib1 = visibleSprites[i].colorAttrib;
 		if (!can0collide && ((colorAttrib1 & 0xf) == 0)) continue;
 		// If CC or IC is set, this sprite cannot collide.
@@ -503,6 +514,183 @@ std::optional<int> SpriteChecker::findCollision2(int line) const
 					assert(xCollision >= 0);
 					minXCollision = std::min(minXCollision, xCollision);
 				}
+			}
+		}
+	}
+	if (minXCollision >= 256) return std::nullopt;
+	return minXCollision;
+}
+
+// V9968 sprite mode 3
+
+unsigned SpriteChecker::scaleSample(unsigned offset, unsigned magnified, unsigned sizeShift)
+{
+	// Reciprocal table of the V9968 RTL (vdp_sprite_divide_table.v):
+	// (256 + coeff[n]) ~= 65536 / (128 + n)
+	static constexpr std::array<uint16_t, 128> COEFF = {
+		256, 252, 248, 244, 240, 236, 233, 229, 225, 222, 218, 215, 212, 208, 205, 202,
+		199, 195, 192, 189, 186, 183, 180, 178, 175, 172, 169, 166, 164, 161, 158, 156,
+		153, 151, 148, 146, 143, 141, 138, 136, 134, 131, 129, 127, 125, 122, 120, 118,
+		116, 114, 112, 110, 108, 106, 104, 102, 100,  98,  96,  94,  92,  90,  88,  87,
+		 85,  83,  81,  80,  78,  76,  74,  73,  71,  70,  68,  66,  65,  63,  62,  60,
+		 59,  57,  56,  54,  53,  51,  50,  48,  47,  46,  44,  43,  41,  40,  39,  37,
+		 36,  35,  33,  32,  31,  30,  28,  27,  26,  25,  24,  22,  21,  20,  19,  18,
+		 17,  15,  14,  13,  12,  11,  10,   9,   8,   7,   6,   5,   4,   3,   2,   1,
+	};
+	unsigned x = offset & 0xFF;
+	unsigned mul, exp;
+	if ((magnified == 0) || (magnified >= 256)) {
+		mul = x << 3;
+		exp = 7;
+	} else {
+		exp = unsigned(std::bit_width(magnified)) - 1; // MSB position
+		unsigned sel = (magnified << (7 - exp)) & 0x7F;
+		unsigned c = COEFF[sel];
+		unsigned coeff = (c == 256) ? 512 : (256 + c);
+		mul = ((coeff * x) >> 5) & 0x1FFF;
+	}
+	unsigned sample = ((mul << sizeShift) & 0xFFFF) >> exp;
+	unsigned maxSample = (16u << sizeShift) - 1;
+	return std::min(sample, maxSample);
+}
+
+void SpriteChecker::updateSprites3(int limit)
+{
+	if (vdp.spritesEnabledRegister() && vdp.isDisplayEnabled()) {
+		checkSprites3(currentLine, limit);
+	} else if (vdp.spritesEnabledRegister()) {
+		// in border, only check last line of top border
+		int l0 = vdp.getLineZero() - 1;
+		if ((currentLine <= l0) && (l0 < limit)) {
+			checkSprites3(l0, l0 + 1);
+		}
+	}
+	currentLine = limit;
+}
+
+SpriteChecker::FillResult SpriteChecker::fillSprites3(int minLine, int maxLine)
+{
+	// Attribute table: 8 bytes per plane, 64 planes
+	//  +0 Y7-Y0
+	//  +1 SZ1 SZ0 - - - - Y9 Y8
+	//  +2 MGY (0 = 256)
+	//  +3 TP1 TP0 RVY RVX PS3-PS0
+	//  +4 X7-X0
+	//  +5 - PTS2-PTS0 - - X9 X8
+	//  +6 MGX (0 = 256)
+	//  +7 PY3-PY0 PX3-PX0
+	bool limitSprites = limitSpritesSetting.getBoolean();
+	bool sps = vdp.isSpritePriorityShuffle();
+	bool svns = vdp.isSpriteNonR23();
+	int displayDelta = getDisplayDelta();
+	int lineZero = vdp.getLineZero();
+	unsigned patternBase = unsigned(vdp.getSpritePatternTableBase());
+	int nthSpriteNum  = -1;
+	int nthSpriteLine = 999;
+
+	int k = 0;
+	for (/**/; k < 64; ++k) {
+		int plane = getPlane(k, 64);
+		std::array<uint8_t, 8> attr;
+		for (auto i : xrange(8)) {
+			attr[i] = vram.spriteAttribTable.readNP(
+				(~0u << 9) | unsigned(plane * 8 + i));
+		}
+		unsigned y = attr[0] | ((attr[1] & 0x03) << 8);
+		if ((y == 216) && !sps) break;
+
+		unsigned sizeShift = attr[1] >> 6;
+		unsigned rows = 16u << sizeShift;
+		unsigned height = attr[2] ? attr[2] : 256;
+
+		for (int line = minLine; line < maxLine; ++line) {
+			int pos = svns ? ((line - lineZero) & 0x1FF)
+			               : ((line + displayDelta) & 0xFF);
+			unsigned offset = unsigned(pos - int(y)) & 0x3FF;
+			if (offset >= height) continue;
+
+			auto visibleIndex = spriteCount[line];
+			if (visibleIndex == 16) {
+				// Find earliest line where this condition occurs.
+				if (line < nthSpriteLine && line != earlySpriteLine) {
+					nthSpriteLine = line;
+					nthSpriteNum = std::min(plane, 31);
+				}
+				if (limitSprites) continue;
+			}
+
+			unsigned row = scaleSample(offset, attr[2], sizeShift);
+			if (attr[3] & 0x20) row = rows - 1 - row; // RVY
+			unsigned px = attr[7] & 0x0F;
+			unsigned py = attr[7] >> 4;
+			unsigned pts = (attr[5] >> 4) & 0x07;
+			unsigned sheetY = ((py * 16 + row) & 255) + pts * 256;
+			unsigned addr = patternBase + px * 8 + sheetY * 128;
+			uint64_t pattern = 0;
+			for (auto i : xrange(8)) {
+				pattern = (pattern << 8) |
+					vram.spritePatternTable.readNP((addr + i) & 0x3FFFF);
+			}
+
+			SpriteInfo3& sip = spriteBuffer3[line][visibleIndex];
+			sip.pattern = pattern;
+			unsigned x = attr[4] | ((attr[5] & 0x03) << 8);
+			sip.x = int16_t((x >= 512) ? (int(x) - 1024) : int(x));
+			sip.width = uint16_t(attr[6] ? attr[6] : 256);
+			sip.paletteSet = attr[3] & 0x0F;
+			sip.transparency = attr[3] >> 6;
+			sip.reverseX = (attr[3] & 0x10) != 0;
+			spriteCount[line] = visibleIndex + 1;
+		}
+	}
+	return {.nthSprite = nthSpriteNum, .numSprites = k};
+}
+
+void SpriteChecker::checkSprites3(int minLine, int maxLine)
+{
+	auto [nthSpriteNum, sprite] = fillSprites3(minLine, maxLine);
+
+	// Update status register (17th sprite on a line).
+	uint8_t status = vdp.getStatusReg0();
+	if (nthSpriteNum != -1) {
+		if ((status & 0xC0) == 0) {
+			status = uint8_t(0x40 | (status & 0x20) | nthSpriteNum);
+		}
+	}
+	if (~status & 0x40) {
+		status = (status & 0x20) | uint8_t(std::min(sprite, 31));
+	}
+	vdp.setSpriteStatus(status);
+
+	if (vdp.getStatusReg0() & 0x20) return;
+	for (auto line : xrange(minLine, maxLine)) {
+		if (auto minXCollision = findCollision3(line)) {
+			vdp.setSpriteStatus(vdp.getStatusReg0() | 0x20);
+			collisionX = *minXCollision + 12;
+			collisionY = line - vdp.getLineZero() + 8;
+			return;
+		}
+	}
+}
+
+std::optional<int> SpriteChecker::findCollision3(int line) const
+{
+	// Two sprites collide when non-transparent (color code != 0) dots
+	// overlap. Only the (max 16) displayed sprites take part.
+	int num = std::min<int>(16, spriteCount[line]);
+	if (num < 2) return std::nullopt;
+	std::array<uint8_t, 256> occupied = {};
+	int minXCollision = 999;
+	for (int i = 0; i < num; ++i) {
+		const auto& s = spriteBuffer3[line][i];
+		int x0 = std::max(0, int(s.x));
+		int x1 = std::min(256, int(s.x) + int(s.width));
+		for (int x = x0; x < x1; ++x) {
+			if (s.dotAt(unsigned(x - s.x)) == 0) continue;
+			if (occupied[x]) {
+				minXCollision = std::min(minXCollision, x);
+			} else {
+				occupied[x] = 1;
 			}
 		}
 	}

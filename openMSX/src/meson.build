@@ -485,6 +485,7 @@ sources = files(
     'video/VDP.cc',
     'video/VDPAccessSlots.cc',
     'video/VDPCmdEngine.cc',
+    'video/VDPCmdEngineV9968.cc',
     'video/VDPVRAM.cc',
     'video/VideoLayer.cc',
     'video/VideoSystem.cc',

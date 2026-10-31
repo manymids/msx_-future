@@ -63,13 +63,14 @@ VDPVRAM::LogicalVRAMDebuggable::LogicalVRAMDebuggable(const VDP& vdp_)
 	: SimpleDebuggable(vdp_.getMotherBoard(), vdp_.getName() == "VDP" ? "VRAM" :
 			vdp_.getName() + " VRAM",
 			"CPU view on video RAM given the current display mode.",
-			 128 * 1024) // always 128kB
+			 vdp_.isV9968() ? 256 * 1024 : 128 * 1024) // 128kB (V9968: 256kB)
 {
 }
 
 [[nodiscard]] static constexpr unsigned planarAddress(unsigned address)
 {
-	return ((address << 16) | (address >> 1)) & 0x1FFFF;
+	// A17 (V9968 256kB VRAM) is not part of the interleave.
+	return (address & 0x20000) | (((address << 16) | ((address & 0x1FFFF) >> 1)) & 0x1FFFF);
 }
 
 unsigned VDPVRAM::LogicalVRAMDebuggable::transform(unsigned address)
@@ -181,7 +182,7 @@ VDPVRAM::VDPVRAM(VDP& vdp_, unsigned size, EmuTime time)
 	// Whole VRAM is cacheable.
 	// Because this window has no observer, any EmuTime can be passed.
 	// TODO: Move this to cache registration.
-	bitmapCacheWindow.setMask(0x1FFFF, ~0u << 17, EmuTime::zero());
+	bitmapCacheWindow.setMask(bitmapMask(), ~0u << 18, EmuTime::zero());
 }
 
 void VDPVRAM::clear()
@@ -230,6 +231,10 @@ void VDPVRAM::setSizeMask(EmuTime time)
 		// VR = 0: 16K address space, CAS0/1 is determined by A14
 		: (std::min(std::bit_ceil(actualSize), 0x4000u) - 1) | (1u << 14)
 		) | (1u << 17); // CASX (expansion RAM) is always relevant
+	if (vdp.isV9968()) {
+		// V9968: SDRAM, no VR dependent address mapping, 256kB.
+		newSizeMask = 0x3FFFF;
+	}
 
 	cmdReadWindow.setSizeMask(newSizeMask, time);
 	cmdWriteWindow.setSizeMask(newSizeMask, time);
@@ -281,7 +286,7 @@ void VDPVRAM::setRenderer(Renderer* newRenderer, EmuTime time)
 	bitmapVisibleWindow.resetObserver();
 	// Set up bitmapVisibleWindow to full VRAM.
 	// TODO: Have VDP/Renderer set the actual range.
-	bitmapVisibleWindow.setMask(0x1FFFF, ~0u << 17, time);
+	bitmapVisibleWindow.setMask(bitmapMask(), ~0u << 18, time);
 	// TODO: If it is a good idea to send an initial sync,
 	//       then call setObserver before setMask.
 	bitmapVisibleWindow.setObserver(renderer);

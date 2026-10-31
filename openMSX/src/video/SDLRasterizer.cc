@@ -83,7 +83,19 @@ static constexpr int translateX(int absoluteX, bool narrow)
 
 inline void SDLRasterizer::renderBitmapLine(std::span<Pixel> buf, unsigned vramLine)
 {
-	if (vdp.getDisplayMode().isPlanar()) {
+	DisplayMode mode = vdp.getDisplayMode();
+	if (mode.isSpriteMode3() && ((mode.getByte() & 0x14) == 0x14)) {
+		// V9968 Graphic 6/7 with sprite mode 3: flat (non-interleaved)
+		// VRAM layout, 256 bytes per line.
+		auto vramPtr =
+			vram.bitmapCacheWindow.getReadArea<256>(vramLine * 256);
+		std::array<uint8_t, 128> even, odd;
+		for (auto i : xrange(128)) {
+			even[i] = vramPtr[2 * i + 0];
+			odd [i] = vramPtr[2 * i + 1];
+		}
+		bitmapConverter.convertLinePlanar(buf, even, odd);
+	} else if (mode.isPlanar()) {
 		auto [vramPtr0, vramPtr1] =
 			vram.bitmapCacheWindow.getReadAreaPlanar<256>(vramLine * 256);
 		bitmapConverter.convertLinePlanar(buf, vramPtr0, vramPtr1);
@@ -101,11 +113,12 @@ SDLRasterizer::SDLRasterizer(
 	, workFrame(std::make_unique<RawFrame>(640, 240))
 	, renderSettings(display.getRenderSettings())
 	, characterConverter(vdp, subspan<16>(palFg), palBg)
-	, bitmapConverter(palFg, PALETTE256, V9958_COLORS)
+	, bitmapConverter(palFg, PALETTE256, V9958_COLORS, palExt)
 	, spriteConverter(vdp.getSpriteChecker(), palBg)
 {
 	// Init the palette.
 	precalcPalette();
+	spriteConverter.setExtendedPalette(palExt);
 
 	// Initialize palette (avoid UMR)
 	if (!vdp.isMSX1VDP()) {
@@ -114,6 +127,7 @@ SDLRasterizer::SDLRasterizer(
 				V9938_COLORS[0][0][0];
 		}
 	}
+	palExt.fill(V9938_COLORS[0][0][0]);
 
 	renderSettings.getGammaSetting()      .attach(*this);
 	renderSettings.getBrightnessSetting() .attach(*this);
@@ -162,7 +176,11 @@ void SDLRasterizer::reset()
 
 void SDLRasterizer::resetPalette()
 {
-	if (!vdp.isMSX1VDP()) {
+	if (vdp.isV9968()) {
+		for (auto i : xrange(256)) {
+			setPalette15(i, vdp.getPalette15(i));
+		}
+	} else if (!vdp.isMSX1VDP()) {
 		// Reset the palette.
 		for (auto i : xrange(16)) {
 			setPalette(i, vdp.getPalette(i));
@@ -201,6 +219,7 @@ void SDLRasterizer::setDisplayMode(DisplayMode mode)
 {
 	if (mode.isBitmapMode()) {
 		bitmapConverter.setDisplayMode(mode);
+		bitmapConverter.setExtendedPalette(vdp.isExtendedPalette());
 	} else {
 		characterConverter.setDisplayMode(mode);
 	}
@@ -209,6 +228,7 @@ void SDLRasterizer::setDisplayMode(DisplayMode mode)
 	spriteConverter.setDisplayMode(mode);
 	spriteConverter.setPalette(mode.getByte() == DisplayMode::GRAPHIC7
 	                           ? palGraphic7Sprites : palBg);
+	spriteConverter.setExtendedPaletteMode(vdp.isExtendedPalette());
 
 }
 
@@ -223,6 +243,20 @@ void SDLRasterizer::setPalette(unsigned index, int grb)
 
 	precalcColorIndex0(vdp.getDisplayMode(), vdp.getTransparency(),
 	                   vdp.isSuperimposing(), vdp.getBackgroundColor());
+}
+
+void SDLRasterizer::setPalette15(unsigned index, int rgb)
+{
+	Pixel newColor = V9958_COLORS[rgb & 0x7FFF];
+	palExt[index] = newColor;
+	if (index < 16) {
+		palFg[index     ] = newColor;
+		palFg[index + 16] = newColor;
+		palBg[index     ] = newColor;
+		bitmapConverter.palette16Changed();
+		precalcColorIndex0(vdp.getDisplayMode(), vdp.getTransparency(),
+		                   vdp.isSuperimposing(), vdp.getBackgroundColor());
+	}
 }
 
 void SDLRasterizer::setBackgroundColor(uint8_t index)
@@ -414,7 +448,9 @@ std::pair<Pixel, Pixel> SDLRasterizer::getBorderColors()
 	}
 	Pixel col = [&] { // other modes only have a single border color
 		if (mode.getByte() == DisplayMode::GRAPHIC7) {
-			return PALETTE256[bgColor];
+			// V9968 EPAL: R#7 is an index in the 256-entry palette.
+			return vdp.isExtendedPalette() ? palExt[bgColor]
+			                               : PALETTE256[bgColor];
 		} else {
 			if (!bgColor && vdp.isSuperimposing()) {
 				return Pixel(0x00000000); // alpha = 0
@@ -529,15 +565,24 @@ void SDLRasterizer::drawDisplay(
 			//   but now do it per line. Per-line is actually only
 			//   needed when vdp.isFastBlinkEnabled() is true.
 			//   Idea: can be cheaply calculated incrementally.
-			unsigned pageMaskOdd = (mode.isPlanar() ? 0x000 : 0x200) |
+			bool lines256 = (mode.getByte() & 0x14) == 0x14; // G6/G7
+			unsigned pageMaskOdd = (lines256 ? 0x000 : 0x200) |
 				vdp.getEvenOddMask(y);
 			unsigned pageMaskEven = vdp.isMultiPageScrolling()
 				? (pageMaskOdd & ~0x100)
 				: pageMaskOdd;
-			const std::array<unsigned, 2> vramLine = {
+			std::array<unsigned, 2> vramLine = {
 				(vram.nameTable.getMask() >> 7) & (pageMaskEven | displayY),
 				(vram.nameTable.getMask() >> 7) & (pageMaskOdd  | displayY)
 			};
+			if (vdp.isFlatInterlace()) {
+				// V9968 FIL: page 0 and 1 are joined vertically,
+				// the even/odd field selects the even/odd line.
+				unsigned l = (lines256 ? 0x200 : 0x600) |
+				             (displayY << 1) | (vdp.getField() ? 1 : 0);
+				vramLine[0] = vramLine[1] =
+					(vram.nameTable.getMask() >> 7) & l;
+			}
 
 			std::array<Pixel, 512> buf;
 			auto lineInBuf = unsigned(-1); // buffer data not valid
@@ -620,6 +665,15 @@ void SDLRasterizer::drawSprites(
 		for (int y = fromY; y < limitY; y++, screenY++) {
 			auto dst = workFrame->getLineDirect(screenY).subspan(screenX);
 			spriteConverter.drawMode1(y, displayX, displayLimitX, dst);
+		}
+	} else if (spriteMode == 3) {
+		// V9968 sprite mode 3
+		uint8_t mode = vdp.getDisplayMode().getByte();
+		bool wide = vdp.getDisplayMode().getLineWidth() == 512;
+		bool g5 = mode == DisplayMode::GRAPHIC5;
+		for (int y = fromY; y < limitY; y++, screenY++) {
+			auto dst = workFrame->getLineDirect(screenY).subspan(screenX);
+			spriteConverter.drawMode3(y, displayX, displayLimitX, dst, wide, g5);
 		}
 	} else {
 		uint8_t mode = vdp.getDisplayMode().getByte();

@@ -150,6 +150,50 @@ public:
 		return (version & VM_YJK) != 0;
 	}
 
+	/** Is this a V9968 (MSX2++ VDP, see https://github.com/hra1129/V9968_Cartridge)?
+	  */
+	[[nodiscard]] bool isV9968() const {
+		return (version & VM_V9968) != 0;
+	}
+
+	/** Is this a V9968 running in extended mode (R#21 bit0, V58 = 0)?
+	  * In compatible mode (V58 = 1, the reset state) the V9968 behaves
+	  * like a V9958.
+	  */
+	[[nodiscard]] bool isV9968ExtMode() const {
+		return isV9968() && ((controlRegs[21] & 0x01) == 0);
+	}
+
+	/** V9968 R#20 (Mode5) bits. All return false on other VDPs. */
+	[[nodiscard]] uint8_t getReg20() const { return isV9968() ? controlRegs[20] : 0; }
+	[[nodiscard]] bool isHighSpeedCmd()       const { return (getReg20() & 0x01) != 0; } // HS
+	[[nodiscard]] bool isSpriteNonR23()       const { return (getReg20() & 0x02) != 0; } // SVNS
+	[[nodiscard]] bool isLineIntNonR23()      const { return (getReg20() & 0x04) != 0; } // ILNS
+	[[nodiscard]] bool isSpriteMode3()        const { return (getReg20() & 0x08) != 0; } // SP3
+	[[nodiscard]] bool isExtendedPalette()    const { return (getReg20() & 0x10) != 0; } // EPAL
+	[[nodiscard]] bool isFlatInterlace()      const { return (getReg20() & 0x20) != 0; } // FIL
+	[[nodiscard]] bool isCmdEndIntEnabled()   const { return (getReg20() & 0x40) != 0; } // CEIE
+	[[nodiscard]] bool isSprite16PerLine()    const { return (getReg20() & 0x80) != 0; } // S16
+	/** V9968 R#25 bit7 (SPS): cyclic sprite priority rotation. */
+	[[nodiscard]] bool isSpritePriorityShuffle() const {
+		return isV9968() && ((controlRegs[25] & 0x80) != 0);
+	}
+	/** Current field (E/O bit of S#2), used for V9968 flat interlace. */
+	[[nodiscard]] bool getField() const {
+		return (statusReg2 & 0x02) != 0;
+	}
+
+	/** Called by the command engine when a command finishes (V9968
+	  * command completion interrupt).
+	  */
+	void commandEnd(EmuTime time);
+	/** Does the command engine need to sync at its (estimated) finish
+	  * time, so that the command completion interrupt is raised on time?
+	  */
+	[[nodiscard]] bool needCmdEndSync() const {
+		return isCmdEndIntEnabled();
+	}
+
 	/** Get the (fixed) palette for this MSX1 VDP.
 	  * Don't use this if it's not an MSX1 VDP!
 	  * @return an array of 16 RGB triplets
@@ -295,6 +339,12 @@ public:
 	[[nodiscard]] std::span<const uint16_t, 16> getPalette() const {
 		return palette;
 	}
+	/** V9968: gets an entry of the 256-entry palette.
+	  * @return 15-bit color: bit 14..10 red, 9..5 green, 4..0 blue.
+	  */
+	[[nodiscard]] uint16_t getPalette15(unsigned index) const {
+		return palette15[index];
+	}
 
 	/** Sets a palette entry.
 	  * @param index The index [0..15] in the palette.
@@ -303,6 +353,8 @@ public:
 	  * @param time Moment in time palette change occurs.
 	  */
 	void setPalette(unsigned index, uint16_t grb, EmuTime time);
+	/** V9968: sets an entry of the 256-entry 15-bit palette. */
+	void setPalette15(unsigned index, uint16_t rgb, EmuTime time);
 
 	/** Is the display enabled?
 	  * Both the regular border and forced blanking by clearing
@@ -724,7 +776,10 @@ public:
 	/** Value of the cmdTiming setting, true means commands have infinite speed.
 	 */
 	[[nodiscard]] bool getBrokenCmdTiming() const {
-		return brokenCmdTiming;
+		// V9968 R#20 HS: high-speed command mode. The V9968 then runs
+		// commands without the V9938-compatible wait cycles; emulate
+		// that as (nearly) instantaneous execution.
+		return brokenCmdTiming || isHighSpeedCmd();
 	}
 
 	/** Get the earliest access slot that is at least 'delta' cycles in
@@ -821,7 +876,8 @@ private:
 	static constexpr unsigned VM_YM2220_PALETTE   = 128; // set-> has YM2220 palette
 
 	/** VDP version: the VDP model being emulated. */
-	enum VdpVersion : uint8_t {
+	static constexpr unsigned VM_V9968            = 256; // set-> V9968 (MSX2++)
+	enum VdpVersion : uint16_t {
 		/** MSX1 VDP, NTSC version.
 		  * TMS9918A has NTSC encoding built in,
 		  * while TMS9928A has color difference output;
@@ -860,6 +916,7 @@ private:
 
 		/** MSX2+ and turbo R VDP. */
 		V9958      = VM_YJK,
+		V9968      = VM_YJK | VM_V9968,
 	};
 
 	struct SyncBase : public Schedulable {
@@ -1075,6 +1132,11 @@ private:
 	/** Byte is written to VRAM by the CPU.
 	  */
 	void vramWrite(uint8_t value, EmuTime time);
+	void changeRegisterV9968(uint8_t reg, uint8_t val, EmuTime time);
+	void changeRegisterCommon(uint8_t reg, uint8_t val, EmuTime time);
+	void writePort4(uint8_t value, EmuTime time);
+	[[nodiscard]] uint8_t readPort4(EmuTime time) const;
+	[[nodiscard]] DisplayMode calcDisplayMode() const;
 
 	/** Byte is read from VRAM by the CPU.
 	  */
@@ -1087,6 +1149,7 @@ private:
 	void scheduleV99x8VramAccess(bool isRead, EmuTime time);
 	[[nodiscard]] bool cpuRequestIsTooEarly(EmuTime request) const;
 	void flushCpuVramAccesses(EmuTime time);
+	void flushCpuVramAccessesV9968(EmuTime time);
 	void executeCpuVramAccess(EmuTime time);
 
 	/** Read the contents of a status register
@@ -1265,6 +1328,7 @@ private:
 	/** Manages vertical scanning interrupt request.
 	  */
 	OptionalIRQHelper irqVertical;
+	OptionalIRQHelper irqCommandEnd; // V9968 only
 
 	/** Manages horizontal scanning interrupt request.
 	  */
@@ -1371,6 +1435,17 @@ private:
 	/** V9938 palette.
 	  */
 	std::array<uint16_t, 16> palette;
+
+	/** V9968: 256 entries, 5 bits per component (R<<10 | G<<5 | B). */
+	std::array<uint16_t, 256> palette15;
+	/** V9968: index of the next byte for an extended (EPAL=1) palette
+	  * write (0=R, 1=G, 2=B). */
+	uint8_t paletteExtPhase = 0;
+	std::array<uint8_t, 2> paletteExtData = {};
+	/** V9968: lock of the extended registers R#20/R#21 (port #4 bit7). */
+	bool lockExtReg = true;
+	/** V9968: command completion interrupt flag (CI). */
+	bool cmdEndFlag = false;
 
 	/** Is the current scan position inside the display area?
 	  */
@@ -1509,7 +1584,7 @@ private:
 	MSXCPU& cpu;
 	const uint8_t fixedVDPIOdelayCycles;
 };
-SERIALIZE_CLASS_VERSION(VDP, 14);
+SERIALIZE_CLASS_VERSION(VDP, 15);
 
 } // namespace openmsx
 

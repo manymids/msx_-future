@@ -794,6 +794,7 @@
     <ClCompile Include="$(OpenMSXSrcDir)\video\SpriteChecker.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\video\VDP.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\video\VDPCmdEngine.cc" />
+    <ClCompile Include="$(OpenMSXSrcDir)\video\VDPCmdEngineV9968.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\video\VDPAccessSlots.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\video\VDPVRAM.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\video\VideoLayer.cc" />
