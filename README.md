@@ -84,6 +84,7 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 | コマンド | FG4（どの画面モードでも Graphic4 形式で描画）、予約論理演算 = IMP/TIMP、T 系の透明判定はソースのバイト全体 | 8.1 |
 | 割り込み | コマンド終了割り込み (CEIE)、ILNS（R#19 を絶対ライン番号として扱う） | 10 |
 | その他 | HS（高速コマンドモード：コマンドをほぼ瞬時に実行）、セーブステート対応 | 3.1, 11.6 |
+| System Controller | I/O #40-#4F（拡張 I/O、ID #80）。デバイス選択 #01、Config ROM 読み書き機能 #01、8MB SPI フラッシュ（永続化）の読み出し・書き込み・64KB 消去・チップ消去・ステータス（BUSY）・ページ書き込み/読み出し（256 バイトバッファ、境界超過エラー #4E）、能力識別 #4F=#A1。コマンド実行中は応答しない動作とフラッシュの書き込み/消去時間も再現 | doc/spec/system_controller.md |
 
 ### データブックと RTL が異なる箇所の扱い
 
@@ -98,7 +99,6 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 ### 未実装
 
 - **Geo3D**（データブック第 9 章、カートリッジ FPGA 内の 3D 描画コプロセッサ。ポート #8D/#8F または #9D/#9F）
-- **System Controller**（I/O #40-#4F、Config ROM の読み書き。`doc/spec/system_controller.md`）
 - 2nd VDP（ベースアドレス #88）としての搭載。openMSX は VDP を 1 台しか表示できないため、
   内蔵 VDP を V9968 に置き換えたマシンとして実装しています。
 - R#18 の表示位置調整、ハードウェアのタイミングの細部は V9958 の実装をそのまま使っています。
@@ -127,7 +127,9 @@ openMSX を Tcl スクリプトで動かし、ポート (#98-#9C) を直接操�
 | `src/video/DisplayMode.hh` | SP3 フラグ（スプライトモード 3 / G6・G7 のフラット配置） |
 | `src/video/VDPVRAM.cc/.hh` | 256KB、インターリーブで A17 を保持 |
 | `src/video/Renderer.hh` ほか | 15bit パレット更新の通知 |
-| `Contrib/cbios/C-BIOS_MSX2++_V9968.xml`, `C-BIOS_V9968_JP.xml`（新規） | V9968 搭載マシン |
+| `src/V9968SystemController.cc/.hh`（新規） | System Controller（I/O #40-#4F）と Config ROM |
+| `src/MSXSwitchedDevice.hh`, `src/MSXDeviceSwitch.cc` | 拡張 I/O で別 ID が選ばれたことをデバイスへ通知 |
+| `Contrib/cbios/C-BIOS_MSX2++_V9968.xml`, `C-BIOS_V9968_JP.xml`（新規） | V9968 搭載マシン（System Controller 付き） |
 
 ## ライセンス
 

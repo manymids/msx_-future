@@ -15,6 +15,9 @@ public:
 	[[nodiscard]] virtual uint8_t readSwitchedIO(uint16_t port, EmuTime time) = 0;
 	[[nodiscard]] virtual uint8_t peekSwitchedIO(uint16_t port, EmuTime time) const = 0;
 	virtual void writeSwitchedIO(uint16_t port, uint8_t value, EmuTime time) = 0;
+	/** Called when another device ID is written to port #40 while this
+	  * device was selected. Default: nothing. */
+	virtual void switchedDeselect() {}
 
 protected:
 	MSXSwitchedDevice(MSXMotherBoard& motherBoard, uint8_t id);

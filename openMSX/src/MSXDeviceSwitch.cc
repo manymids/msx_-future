@@ -75,6 +75,9 @@ byte MSXDeviceSwitch::peekIO(uint16_t port, EmuTime time) const
 void MSXDeviceSwitch::writeIO(uint16_t port, byte value, EmuTime time)
 {
 	if ((port & 0x0F) == 0x00) {
+		if ((selected != value) && devices[selected]) {
+			devices[selected]->switchedDeselect();
+		}
 		selected = value;
 	} else if (devices[selected]) {
 		devices[selected]->writeSwitchedIO(port, value, time);

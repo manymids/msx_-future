@@ -95,6 +95,12 @@
       <vram>256</vram>
     </VDP>
 
+    <!-- V9968 Cartridge System Controller (switched I/O #40-#4F, ID #80):
+         Config ROM (8MB SPI flash) reader/writer. -->
+    <V9968SystemController id="V9968 System Controller">
+      <sramname>v9968-configrom-jp.flash</sramname>
+    </V9968SystemController>
+
     <PSG id="PSG">
       <type>YM2149</type>
       <keyboardlayout>50on</keyboardlayout>

@@ -93,6 +93,7 @@
 #include "MSXPiDevice.hh"
 #include "VDP.hh"
 #include "VDPIODelay.hh"
+#include "V9968SystemController.hh"
 #include "VictorFDC.hh"
 #include "Video9000.hh"
 #include "XMLElement.hh"
@@ -279,6 +280,8 @@ std::unique_ptr<MSXDevice> DeviceFactory::create(DeviceConfig& conf)
 		result = std::make_unique<MSXCielTurbo>(conf);
 	} else if (type == "Kanji12") {
 		result = std::make_unique<MSXKanji12>(conf);
+	} else if (type == "V9968SystemController") {
+		result = std::make_unique<V9968SystemController>(conf);
 	} else if (type == "MSX-MIDI") {
 		result = std::make_unique<MSXMidi>(conf);
 	} else if (type == "MSX-Modem") {
