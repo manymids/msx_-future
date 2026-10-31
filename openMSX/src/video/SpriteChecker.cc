@@ -556,9 +556,11 @@ unsigned SpriteChecker::scaleSample(unsigned offset, unsigned magnified, unsigne
 
 void SpriteChecker::updateSprites3(int limit)
 {
-	if (vdp.spritesEnabledRegister() && vdp.isDisplayEnabled()) {
+	if (!vdp.spritesEnabledFast()) {
+		// nothing
+	} else if (vdp.isDisplayEnabled()) {
 		checkSprites3(currentLine, limit);
-	} else if (vdp.spritesEnabledRegister()) {
+	} else {
 		// in border, only check last line of top border
 		int l0 = vdp.getLineZero() - 1;
 		if ((currentLine <= l0) && (l0 < limit)) {

@@ -949,7 +949,6 @@ void VDP::writeIO(uint16_t port, uint8_t value, EmuTime time_)
 			if (isV9968()) {
 				// EPAL=0: only entries 0-15 can be written.
 				index &= 0x0F;
-				setPalette15(index, grbToRgb15(grb), time);
 			}
 			setPalette(index, grb, time);
 			controlRegs[16] = (index + 1) & 0x0F;
@@ -1010,6 +1009,11 @@ void VDP::setPalette15(unsigned index, uint16_t rgb, EmuTime time)
 	if (palette15[index] != rgb) {
 		renderer->updatePalette15(index, rgb, time);
 		palette15[index] = rgb;
+	}
+	if (index < 16) {
+		// Keep the V9938 format copy (used by the debugger) in sync.
+		unsigned r = (rgb >> 12) & 7, g = (rgb >> 7) & 7, b = (rgb >> 2) & 7;
+		palette[index] = uint16_t((g << 8) | (r << 4) | b);
 	}
 }
 
@@ -1164,6 +1168,12 @@ void VDP::changeRegisterV9968(uint8_t reg, uint8_t val, EmuTime time)
 
 void VDP::setPalette(unsigned index, uint16_t grb, EmuTime time)
 {
+	if (isV9968()) {
+		// V9968: the palette is the 256-entry 15-bit palette
+		// (also used by the debugger's palette writes).
+		setPalette15(index, grbToRgb15(grb), time);
+		return;
+	}
 	if (palette[index] != grb) {
 		renderer->updatePalette(index, grb, time);
 		palette[index] = grb;
