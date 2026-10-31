@@ -28,7 +28,8 @@ public:
 
 private:
 	void renderBitmap(std::span<const uint8_t> vram, std::span<const uint32_t, 16> palette16,
-	                  int mode, int lines, int page, uint32_t* output) const;
+	                  int mode, int lines, int page, uint32_t* output,
+	                  bool flat = false, const uint32_t* palette256 = nullptr) const;
 
 public:
 	bool show = true;
@@ -37,7 +38,7 @@ private:
 	std::string title;
 
 	int bitmapScrnMode = 0;
-	int bitmapPage = 0; // 0-3 or 0-1 depending on screen mode, -1 for all pages   TODO extended VRAM
+	int bitmapPage = 0; // 0-3 or 0-1 depending on screen mode (V9968 256kB: 0-7 or 0-3), -1 for all pages
 	int bitmapLines = 1; // 0->192, 1->212, 2->256
 	int bitmapColor0 = 16; // 0..15, 16->no replacement
 	int bitmapZoom = 0; // 0->1x, 1->2x, ..., 7->8x

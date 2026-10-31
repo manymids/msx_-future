@@ -33,6 +33,8 @@ private:
 	static constexpr int PALETTE_CUSTOM = 1;
 	static constexpr int PALETTE_FIXED = 2;
 	int selectedColor = 0;
+	int selectedColor15 = 0; // V9968 extended palette
+	void paintV9968(VDP& vdp, MSXMotherBoard& motherBoard);
 
 	std::array<uint16_t, 16> customPalette; // palette in MSX format: 0GRB nibbles
 

@@ -141,9 +141,21 @@ void ImGuiBitmapViewer::paint(MSXMotherBoard* motherBoard)
 		};
 		int vdpMode = parseMode(vdp->getDisplayMode());
 
-		int vdpPages = vdpMode <= SCR6 ? 4 : 2;
+		// V9968: 256kB VRAM, two 128kB banks (A17 is not interleaved).
+		const auto& vramData = vdp->getVRAM().getData();
+		const int numBanks = std::max(1, int(vramData.size() / 0x20000));
+		const bool v9968 = vdp->isV9968();
+		// V9968 sprite mode 3: Graphic 6/7 use a flat (non-interleaved) layout
+		const bool flat = v9968 && vdp->getDisplayMode().isSpriteMode3();
+		auto pagesPerBank = [](int m) { return m <= SCR6 ? 4 : 2; };
+		auto numPagesOf = [&](int m) { return pagesPerBank(m) * numBanks; };
+
+		int vdpPages = pagesPerBank(vdpMode);
 		int vdpPage = vdp->getDisplayPage();
 		if (vdpPage >= vdpPages) vdpPage &= 1;
+		if (v9968 && numBanks > 1) {
+			vdpPage += ((vdp->peekRegister(2, vdp->getCurrentTime()) >> 7) & 1) * vdpPages;
+		}
 
 		int vdpLines = (vdp->getNumberOfLines() == 192) ? 0 : 1;
 
@@ -214,10 +226,13 @@ void ImGuiBitmapViewer::paint(MSXMotherBoard* motherBoard)
 					im::Disabled(!manualPage, [&]{
 						// note: 'mode', not 'bitmapScrnMode'
 						int mode = manualMode ? bitmapScrnMode : vdpMode;
-						int numPages = mode <= SCR6 ? 4 : 2; // TODO extended VRAM
+						int numPages = numPagesOf(mode);
 						if (bitmapPage >= numPages) bitmapPage = numPages - 1;
 						if (bitmapPage < 0) bitmapPage = numPages;
-						ImGui::Combo("##Display page", &bitmapPage, numPages == 2 ? "0\0001\000All\000" : "0\0001\0002\0003\000All\000");
+						const char* pageStr = (numPages == 2) ? "0\0001\000All\000"
+						                    : (numPages == 4) ? "0\0001\0002\0003\000All\000"
+						                    : "0\0001\0002\0003\0004\0005\0006\0007\000All\000";
+						ImGui::Combo("##Display page", &bitmapPage, pageStr);
 						if (bitmapPage == numPages) bitmapPage = -1;
 					});
 					im::Disabled(!manualLines || bitmapPage < 0, [&]{
@@ -244,9 +259,9 @@ void ImGuiBitmapViewer::paint(MSXMotherBoard* motherBoard)
 		int height = (lines == 0) ? 192
 		           : (lines == 1) ? 212
 		           : 256;
-		if (page < 0) {
-			int numPages = mode <= SCR6 ? 4 : 2;
-			height = 256 * numPages;
+		bool allPages = page < 0;
+		if (allPages) {
+			height = 256 * numPagesOf(mode);
 			page = 0;
 		}
 		auto rasterBeamPos = vdp->getMSXPos(vdp->getCurrentTime());
@@ -357,9 +372,38 @@ void ImGuiBitmapViewer::paint(MSXMotherBoard* motherBoard)
 		auto palette = manager.palette->getPalette(vdp);
 		if (color0 < 16) palette[0] = palette[color0];
 
-		MemBuffer<uint32_t> pixels(512 * 256 * 4); // max size: screen 6/7, show all pages
-		renderBitmap(vram.getData(), palette, mode, height, page,
-				pixels.data());
+		// V9968 Graphic 7 with EPAL: the byte is an index in the 256 entry palette
+		std::array<uint32_t, 256> palette256;
+		bool usePal256 = v9968 && vdp->isExtendedPalette() && (mode == SCR8) &&
+		                 (manager.palette->whichPalette == 0); // VDP palette
+		if (usePal256) {
+			for (auto i : xrange(256)) {
+				auto c = vdp->getPalette15(i);
+				auto e = [](unsigned v) { return (v << 3) | (v >> 2); };
+				palette256[i] = e((c >> 10) & 31) | (e((c >> 5) & 31) << 8) |
+				                (e(c & 31) << 16) | 0xFF000000;
+			}
+		}
+		MemBuffer<uint32_t> pixels(512 * 256 * 4 * numBanks); // max size: screen 6/7, show all pages
+		{
+			int ppb = pagesPerBank(mode);
+			auto bankSpan = [&](int bank) {
+				std::span<const uint8_t> all = vram.getData();
+				if (all.size() <= 0x20000) return all; // (as before: < 128kB is not handled)
+				return all.subspan(0x20000 * size_t(bank), 0x20000);
+			};
+			if (allPages) {
+				int bankLines = 256 * ppb;
+				for (auto bank : xrange(numBanks)) {
+					renderBitmap(bankSpan(bank), palette, mode, bankLines, 0,
+					             pixels.data() + size_t(width) * bankLines * bank,
+					             flat, usePal256 ? palette256.data() : nullptr);
+				}
+			} else {
+				renderBitmap(bankSpan(page / ppb), palette, mode, height, page % ppb,
+				             pixels.data(), flat, usePal256 ? palette256.data() : nullptr);
+			}
+		}
 		if (!bitmapTex) {
 			bitmapTex.emplace(false, false); // no interpolation, no wrapping
 		}
@@ -468,15 +512,23 @@ void ImGuiBitmapViewer::paint(MSXMotherBoard* motherBoard)
 				ImGui::SameLine();
 				ImGui::TextUnformatted("y="sv); dec3(y);
 
-				unsigned physAddr = 0x8000 * page + 128 * y;
+				int ppb = pagesPerBank(mode);
+				int absY = 256 * page + y; // page is 0 when showing all pages
+				unsigned bankBase = 0x20000 * unsigned(absY / (256 * ppb));
+				int yy = absY % (256 * ppb);
+				bool flatLayout = flat && (mode == one_of(SCR7, SCR8, SCR11, SCR12));
+				unsigned physAddr = 128 * yy;
 				switch (mode) {
 				case SCR5: physAddr += x / 2; break;
 				case SCR6: physAddr += x / 4; break;
-				case SCR7: physAddr += x / 4 + 0x08000 * (x & 2); break;
+				case SCR7: physAddr = flatLayout ? 256 * yy + x / 2
+				                                 : physAddr + x / 4 + 0x08000 * (x & 2); break;
 				case SCR8: case SCR11: case SCR12:
-						physAddr += x / 2 + 0x10000 * (x & 1); break;
+						physAddr = flatLayout ? 256 * yy + x
+						                      : physAddr + x / 2 + 0x10000 * (x & 1); break;
 				default: assert(false);
 				}
+				physAddr += bankBase;
 
 				auto value = vram.getData()[physAddr];
 				auto color = [&] -> uint8_t {
@@ -496,10 +548,11 @@ void ImGuiBitmapViewer::paint(MSXMotherBoard* motherBoard)
 
 				ImGui::SameLine();
 				ImGui::TextUnformatted("  vram: addr=0x");
-				if (mode == one_of(SCR5, SCR6)) {
+				if (mode == one_of(SCR5, SCR6) || flatLayout) {
 					hex5(physAddr);
 				} else {
-					unsigned logAddr = (physAddr & 0x0ffff) << 1 | (physAddr >> 16);
+					unsigned logAddr = (physAddr & 0x20000) |
+					                   (physAddr & 0x0ffff) << 1 | ((physAddr >> 16) & 1);
 					hex5(logAddr),
 					ImGui::SameLine(0.0f, 0.0f);
 					ImGui::TextUnformatted("(log)/0x"sv); hex5(physAddr);
@@ -515,8 +568,13 @@ void ImGuiBitmapViewer::paint(MSXMotherBoard* motherBoard)
 
 // TODO avoid code duplication with src/video/BitmapConverter
 void ImGuiBitmapViewer::renderBitmap(std::span<const uint8_t> vram, std::span<const uint32_t, 16> palette16,
-                                     int mode, int lines, int page, uint32_t* output) const
+                                     int mode, int lines, int page, uint32_t* output,
+                                     bool flat, const uint32_t* palette256) const
 {
+	// 'vram' is one 128kB bank. V9968 sprite mode 3 'flat' layout of
+	// Graphic 6/7 (and YJK): 256 bytes per line, not interleaved.
+	auto rd0 = [&](size_t a) { return flat ? vram[(a & 0xFFFF) * 2 + 0] : vram[a]; };
+	auto rd1 = [&](size_t a) { return flat ? vram[(a & 0xFFFF) * 2 + 1] : vram[a + 0x10000]; };
 	auto yjk2rgb = [](int y, int j, int k) -> std::tuple<int, int, int> {
 		// Note the formula for 'blue' differs from the 'traditional' formula
 		// (e.g. as specified in the V9958 datasheet) in the rounding behavior.
@@ -562,8 +620,8 @@ void ImGuiBitmapViewer::renderBitmap(std::span<const uint8_t> vram, std::span<co
 		for (auto y : xrange(lines)) {
 			auto* line = &output[512 * y];
 			for (auto x : xrange(128)) {
-				auto value0 = vram[addr + 0x00000];
-				auto value1 = vram[addr + 0x10000];
+				auto value0 = rd0(addr);
+				auto value1 = rd1(addr);
 				line[4 * x + 0] = palette16[(value0 >> 4) & 0x0f];
 				line[4 * x + 1] = palette16[(value0 >> 0) & 0x0f];
 				line[4 * x + 2] = palette16[(value1 >> 4) & 0x0f];
@@ -587,8 +645,9 @@ void ImGuiBitmapViewer::renderBitmap(std::span<const uint8_t> vram, std::span<co
 		for (auto y : xrange(lines)) {
 			auto* line = &output[256 * y];
 			for (auto x : xrange(128)) {
-				line[2 * x + 0] = toColor(vram[addr + 0x00000]);
-				line[2 * x + 1] = toColor(vram[addr + 0x10000]);
+				uint8_t v0 = rd0(addr), v1 = rd1(addr);
+				line[2 * x + 0] = palette256 ? palette256[v0] : toColor(v0);
+				line[2 * x + 1] = palette256 ? palette256[v1] : toColor(v1);
 				++addr;
 			}
 		}
@@ -600,10 +659,7 @@ void ImGuiBitmapViewer::renderBitmap(std::span<const uint8_t> vram, std::span<co
 			auto* line = &output[256 * y];
 			for (auto x : xrange(64)) {
 				std::array<unsigned, 4> p = {
-					vram[addr + 0 + 0x00000],
-					vram[addr + 0 + 0x10000],
-					vram[addr + 1 + 0x00000],
-					vram[addr + 1 + 0x10000],
+					rd0(addr + 0), rd1(addr + 0), rd0(addr + 1), rd1(addr + 1),
 				};
 				addr += 2;
 				int j = narrow<int>((p[2] & 7) + ((p[3] & 3) << 3)) - narrow<int>((p[3] & 4) << 3);
@@ -632,10 +688,7 @@ void ImGuiBitmapViewer::renderBitmap(std::span<const uint8_t> vram, std::span<co
 			auto* line = &output[256 * y];
 			for (auto x : xrange(64)) {
 				std::array<unsigned, 4> p = {
-					vram[addr + 0 + 0x00000],
-					vram[addr + 0 + 0x10000],
-					vram[addr + 1 + 0x00000],
-					vram[addr + 1 + 0x10000],
+					rd0(addr + 0), rd1(addr + 0), rd0(addr + 1), rd1(addr + 1),
 				};
 				addr += 2;
 				int j = narrow<int>((p[2] & 7) + ((p[3] & 3) << 3)) - narrow<int>((p[3] & 4) << 3);

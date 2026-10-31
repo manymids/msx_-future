@@ -6,6 +6,7 @@
 #include "VDP.hh"
 
 #include "StringOp.hh"
+#include "strCat.hh"
 #include "xrange.hh"
 
 #include <imgui.h>
@@ -116,6 +117,56 @@ std::array<uint32_t, 16> ImGuiPalette::getPalette(const VDP* vdp) const
 	return result;
 }
 
+// V9968 palette entry: 0RRRRRGGGGGBBBBB
+[[nodiscard]] static uint32_t rgb15ToRGBA(uint16_t c)
+{
+	static constexpr float scale = 1.0f / 31.0f;
+	return ImColor(float((c >> 10) & 31) * scale, float((c >> 5) & 31) * scale,
+	               float(c & 31) * scale);
+}
+
+void ImGuiPalette::paintV9968(VDP& vdp, MSXMotherBoard& motherBoard)
+{
+	ImGui::Separator();
+	ImGui::StrCat("V9968 palette: 256 entries x RGB 5 bit (EPAL ",
+	              vdp.isExtendedPalette() ? "on" : "off", ")");
+	HelpMarker("Entries 0-15 are also the V9938-compatible palette.\n"
+	           "In sprite mode 3 and with EPAL, sprites and Graphic 7 use all 256 entries.");
+	im::Table("grid256", 16, ImGuiTableFlags_SizingFixedFit, [&]{
+		im::ID_for_range(256, [&](int i) {
+			if (ImGui::TableNextColumn()) {
+				bool sel = (i == selectedColor15);
+				ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, sel ? 3.0f : 0.0f);
+				if (coloredButton("", rgb15ToRGBA(vdp.getPalette15(i)), {14.0f, 14.0f})) {
+					selectedColor15 = i;
+				}
+				ImGui::PopStyleVar();
+				if (ImGui::IsItemHovered()) {
+					auto c = vdp.getPalette15(i);
+					ImGui::SetTooltip("%d (0x%02X): R=%d G=%d B=%d", i, i,
+					                  (c >> 10) & 31, (c >> 5) & 31, c & 31);
+				}
+			}
+		});
+	});
+	auto c = vdp.getPalette15(selectedColor15);
+	std::array<int, 3> rgb = {(c >> 10) & 31, (c >> 5) & 31, c & 31};
+	ImGui::StrCat("Color ", selectedColor15, " (0x", hex_string<2>(selectedColor15), ")");
+	ImGui::SameLine();
+	coloredButton("##color15", rgb15ToRGBA(c), {60.0f, 0.0f});
+	static constexpr std::array names = {"R"sv, "G"sv, "B"sv};
+	im::ID_for_range(3, [&](int i) {
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted(names[i]);
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(200.0f);
+		if (ImGui::SliderInt("##v15", &rgb[i], 0, 31, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+			auto v = uint16_t((rgb[0] << 10) | (rgb[1] << 5) | rgb[2]);
+			vdp.setPalette15(selectedColor15, v, motherBoard.getCurrentTime());
+		}
+	});
+}
+
 void ImGuiPalette::paint(MSXMotherBoard* motherBoard)
 {
 	if (!window.open) return;
@@ -198,6 +249,9 @@ void ImGuiPalette::paint(MSXMotherBoard* motherBoard)
 				});
 			}
 		});
+		if (vdp && vdp->isV9968() && (whichPalette == PALETTE_VDP)) {
+			paintV9968(*vdp, *motherBoard);
+		}
 	});
 }
 

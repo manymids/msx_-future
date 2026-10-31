@@ -41,6 +41,7 @@ private:
 	bool openDisplay = false;
 	bool openAccess = false;
 	bool openV9958 = false;
+	bool openV9968 = false;
 	bool openCommand = false;
 	bool openStatus = false;
 
@@ -54,6 +55,7 @@ private:
 		PersistentElement{"openDisplay", &ImGuiVdpRegs::openDisplay},
 		PersistentElement{"openAccess",  &ImGuiVdpRegs::openAccess},
 		PersistentElement{"openV9958",   &ImGuiVdpRegs::openV9958},
+		PersistentElement{"openV9968",   &ImGuiVdpRegs::openV9968},
 		PersistentElement{"openCommand", &ImGuiVdpRegs::openCommand},
 		PersistentElement{"openStatus",  &ImGuiVdpRegs::openStatus}
 	};

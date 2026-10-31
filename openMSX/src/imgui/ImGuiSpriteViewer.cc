@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <ranges>
 #include <span>
+#include <vector>
 
 namespace openmsx {
 
@@ -139,6 +140,147 @@ static void renderSpriteAttrib(const VramTable& att, int sprite, int mode, int s
 	}
 }
 
+// V9968 sprite mode 3 (see SpriteChecker::fillSprites3()):
+//  attribute table: 64 planes x 8 bytes, pattern sheets: 256 x 256 dots,
+//  4 bit per dot (128 bytes per line), PTS selects one of 8 sheets.
+//  VRAM is flat (not interleaved) in sprite mode 3, so logical = physical.
+void ImGuiSpriteViewer::paintMode3(VDP& vdp)
+{
+	const auto& vram = vdp.getVRAM().getData();
+	auto vramMask = unsigned(vram.size() - 1);
+	auto rd = [&](unsigned addr) { return vram[addr & vramMask]; };
+	unsigned attBase = unsigned(vdp.getSpriteAttributeTableBase()) & ~0x1FFu;
+	unsigned patBase = unsigned(vdp.getSpritePatternTableBase());
+
+	ImGui::TextUnformatted("Sprite mode: 3 (V9968)");
+	ImGui::StrCat("Attribute table: 0x", hex_string<5>(attBase & vramMask),
+	              "   Pattern sheets: 0x", hex_string<5>(patBase & vramMask));
+	ImGui::StrCat("16 sprites/line, ",
+	              vdp.isSpritePriorityShuffle() ? "rotating priority (SPS), " : "",
+	              vdp.isSpriteNonR23() ? "not affected by R#23 (SVNS), " : "",
+	              vdp.spritesEnabled() ? "sprites enabled" : "sprites disabled");
+
+	auto color = [&](unsigned index) -> uint32_t {
+		auto c = vdp.getPalette15(index);
+		auto e = [](unsigned v) { return (v << 3) | (v >> 2); };
+		return e((c >> 10) & 31) | (e((c >> 5) & 31) << 8) |
+		       (e(c & 31) << 16) | 0xFF000000;
+	};
+
+	struct Attr {
+		unsigned y, x, size, mgx, mgy, px, py, pts, ps, tp;
+		bool rvx, rvy;
+	};
+	auto getAttr = [&](int plane) {
+		std::array<uint8_t, 8> a;
+		for (auto i : xrange(8)) a[i] = rd(attBase + unsigned(plane * 8 + i));
+		return Attr{
+			.y = a[0] | ((a[1] & 3u) << 8), .x = a[4] | ((a[5] & 3u) << 8),
+			.size = 16u << (a[1] >> 6),
+			.mgx = a[6] ? a[6] : 256u, .mgy = a[2] ? a[2] : 256u,
+			.px = a[7] & 15u, .py = unsigned(a[7] >> 4), .pts = (a[5] >> 4) & 7u,
+			.ps = a[3] & 15u, .tp = unsigned(a[3] >> 6),
+			.rvx = (a[3] & 0x10) != 0, .rvy = (a[3] & 0x20) != 0};
+	};
+
+	// pattern sheet
+	im::TreeNode("Pattern sheet", ImGuiTreeNodeFlags_DefaultOpen, [&]{
+		ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4.0f);
+		ImGui::Combo("Sheet (PTS)", &mode3Sheet, "0\0001\0002\0003\0004\0005\0006\0007\000");
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
+		ImGui::SliderInt("Palette set (PS)", &mode3PalSet, 0, 15);
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4.0f);
+		ImGui::Combo("Zoom", &mode3Zoom, "1x\0002x\0003x\0004x\000");
+
+		std::vector<uint32_t> pixels(256 * 256);
+		unsigned sheetBase = patBase + unsigned(mode3Sheet) * 256 * 128;
+		std::array<uint32_t, 16> pal;
+		pal[0] = 0; // transparent
+		for (auto i : xrange(1, 16)) pal[i] = color(unsigned(mode3PalSet) * 16 + i);
+		for (auto y : xrange(256u)) {
+			for (auto x : xrange(128u)) {
+				uint8_t b = rd(sheetBase + y * 128 + x);
+				pixels[y * 256 + 2 * x + 0] = pal[b >> 4];
+				pixels[y * 256 + 2 * x + 1] = pal[b & 15];
+			}
+		}
+		if (!mode3SheetTex.get()) mode3SheetTex = gl::Texture(false, false);
+		mode3SheetTex.bind();
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0,
+		             GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+		float z = float(mode3Zoom + 1);
+		gl::vec2 pos = ImGui::GetCursorScreenPos();
+		ImGui::ImageWithBg(mode3SheetTex.getImGui(), {256.0f * z, 256.0f * z},
+		                   {0.0f, 0.0f}, {1.0f, 1.0f},
+		                   ImGui::ColorConvertU32ToFloat4(getColor(imColor::GRAY)));
+		if (ImGui::IsItemHovered()) {
+			auto [mx, my] = trunc((gl::vec2(ImGui::GetIO().MousePos) - pos) / z);
+			if ((0 <= mx) && (mx < 256) && (0 <= my) && (my < 256)) {
+				ImGui::SetTooltip("PX=%d PY=%d (dot %d,%d)  VRAM 0x%05X", mx / 16, my / 16,
+				                  mx, my, (sheetBase + unsigned(my) * 128 + unsigned(mx) / 2) & vramMask);
+			}
+		}
+		// selected sprite: its pattern area on this sheet
+		if (mode3Selected >= 0) {
+			auto a = getAttr(mode3Selected);
+			if (int(a.pts) == mode3Sheet) {
+				gl::vec2 tl{float(a.px * 16), float(a.py * 16)};
+				auto* drawList = ImGui::GetWindowDrawList();
+				drawList->AddRect(pos + tl * z, pos + (tl + gl::vec2(float(a.size))) * z,
+				                  ImGui::ColorConvertFloat4ToU32(boundingBoxColor), 0.0f, 2.0f);
+			}
+		}
+	});
+
+	// attribute table
+	im::TreeNode("Attribute table", ImGuiTreeNodeFlags_DefaultOpen, [&]{
+		int flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
+		            ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit;
+		im::Table("##mode3att", 13, flags, {0.0f, ImGui::GetTextLineHeightWithSpacing() * 18}, [&]{
+			ImGui::TableSetupScrollFreeze(0, 1);
+			for (const char* h : {"#", "X", "Y", "size", "MGX", "MGY", "PX", "PY", "PTS", "PS", "flip", "TP", ""}) {
+				ImGui::TableSetupColumn(h);
+			}
+			ImGui::TableHeadersRow();
+			bool stopped = false;
+			for (auto plane : xrange(64)) {
+				auto a = getAttr(plane);
+				if (a.y == 216 && !vdp.isSpritePriorityShuffle()) stopped = true;
+				im::Disabled(stopped, [&]{
+					ImGui::TableNextRow();
+					ImGui::TableNextColumn();
+					auto label = tmpStrCat(plane);
+					if (ImGui::Selectable(label.c_str(), plane == mode3Selected,
+					                      ImGuiSelectableFlags_SpanAllColumns)) {
+						mode3Selected = plane;
+						mode3Sheet = int(a.pts);
+						mode3PalSet = int(a.ps);
+					}
+					auto sx = (a.x >= 512) ? int(a.x) - 1024 : int(a.x);
+					ImGui::TableNextColumn(); ImGui::Text("%d", sx);
+					ImGui::TableNextColumn(); ImGui::Text("%u", a.y);
+					ImGui::TableNextColumn(); ImGui::Text("%u", a.size);
+					ImGui::TableNextColumn(); ImGui::Text("%u", a.mgx);
+					ImGui::TableNextColumn(); ImGui::Text("%u", a.mgy);
+					ImGui::TableNextColumn(); ImGui::Text("%u", a.px);
+					ImGui::TableNextColumn(); ImGui::Text("%u", a.py);
+					ImGui::TableNextColumn(); ImGui::Text("%u", a.pts);
+					ImGui::TableNextColumn(); ImGui::Text("%u", a.ps);
+					ImGui::TableNextColumn(); ImGui::Text("%s%s", a.rvx ? "X" : "-", a.rvy ? "Y" : "-");
+					static constexpr std::array<const char*, 4> tpStr = {"0%", "25%", "50%", "75%"};
+					ImGui::TableNextColumn(); ImGui::TextUnformatted(tpStr[a.tp]);
+					ImGui::TableNextColumn();
+					if (a.y == 216) ImGui::TextUnformatted("Y=216");
+				});
+			}
+		});
+		ImGui::TextUnformatted("Click a row to show its pattern on the sheet. "
+		                       "Greyed rows are after the Y=216 terminator.");
+	});
+}
+
 void ImGuiSpriteViewer::paint(MSXMotherBoard* motherBoard)
 {
 	if (!show || !motherBoard) return;
@@ -171,8 +313,17 @@ void ImGuiSpriteViewer::paint(MSXMotherBoard* motherBoard)
 		auto displayMode = vdp->getDisplayMode();
 		bool planar = displayMode.isPlanar();
 		int vdpMode = displayMode.getSpriteMode(isMSX1);
-		// V9968 sprite mode 3 is not (yet) supported by this viewer.
-		if (vdpMode == 3) vdpMode = 0;
+		if (vdpMode == 3) {
+			// V9968 sprite mode 3 has its own view; the manual override
+			// still shows the tables as mode 1/2 sprites.
+			if (!(overrideAll || overrideMode)) {
+				paintMode3(*vdp);
+				ImGui::Separator();
+				ImGui::Checkbox("Show the tables as sprite mode 1/2 (manual override)", &overrideAll);
+				return;
+			}
+			vdpMode = 0;
+		}
 		int vdpVerticalScroll = vdp->getVerticalScroll();
 		int vdpLines = vdp->getNumberOfLines();
 

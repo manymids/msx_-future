@@ -84,6 +84,7 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 | コマンド | FG4（どの画面モードでも Graphic4 形式で描画）、予約論理演算 = IMP/TIMP、T 系の透明判定はソースのバイト全体 | 8.1 |
 | 割り込み | コマンド終了割り込み (CEIE)、ILNS（R#19 を絶対ライン番号として扱う） | 10 |
 | その他 | コマンド実行速度（通常モード・HS、表示中・ブランキング中を RTL で実測した値）、セーブステート対応 | 3.1, 11.6 |
+| デバッガ (ImGui) | VDP レジスタ（R#20/R#21 の各ビットと説明、拡張モード時の R#2/4/6/10/11/14 の A17、R#33-45 の拡張ビット、R#47-58 の LRMM ベクトル/ウィンドウ、Port#4、VRAM ポインタ 18bit）、パレットエディタ（256 エントリ × RGB 5bit の表示と編集）、ビットマップビューア（256KB の 8/4 ページ、スプライトモード 3 時の G6/G7 フラット配置、G7+EPAL のパレット表示）、スプライトビューア（スプライトモード 3：属性テーブル 64 枚、パターンシート PTS 0-7 をパレットセット指定で表示、選択スプライトのパターン範囲を表示） | |
 | Geo3D | 3D コプロセッサ geo3d v2.0（ポート #9D 索引/状態・#9F データ）。即時モード（頂点の回転・平行移動・透視投影）と Phase-2 エンジン（頂点/辺/面/テクスチャ座標ストリーム、クリッピング、背面カリング、陰影、画家のアルゴリズム、LINE による面塗り、LRMM によるテクスチャ、v2.0 の 1023 要素・拡張モード・VFIRST/EFIRST/FFIRST）。エンジンの処理時間も RTL のクロック単位で再現（各コマンドが用意できる時刻、1 エントリの保持レジスタ、1 クロック 1 レジスタの書き込み、CE 立ち下がり待ち、R_DRAIN で RUN busy 解除） | 9 |
 | System Controller | I/O #40-#4F（拡張 I/O、ID #80）。デバイス選択 #01、Config ROM 読み書き機能 #01、8MB SPI フラッシュ（永続化）の読み出し・書き込み・64KB 消去・チップ消去・ステータス（BUSY）・ページ書き込み/読み出し（256 バイトバッファ、境界超過エラー #4E）、能力識別 #4F=#A1。コマンド実行中は応答しない動作とフラッシュの書き込み/消去時間も再現 | doc/spec/system_controller.md |
 
@@ -105,7 +106,6 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 - コマンド実行速度は「表示中（VRAM アクセスタイミング B のみ空き）」と「ブランキング中（A・B とも空き）」の
   2 通りの平均値です。CPU の VRAM アクセスやスプライト取り込みとの競合までは再現していません。
   CPU 転送系のコマンド（LMMC/HMMC/LFMC/LMCM）は CPU 側の速度で決まるため即時処理です。
-- ImGui デバッガのスプライトビューアはスプライトモード 3 を表示しません。
 
 ## テスト
 
@@ -167,6 +167,7 @@ sh tests/v9968/geo3d_rtl_compare.sh /tmp/geo3d_work
 | `src/video/DisplayMode.hh` | SP3 フラグ（スプライトモード 3 / G6・G7 のフラット配置） |
 | `src/video/VDPVRAM.cc/.hh` | 256KB、インターリーブで A17 を保持 |
 | `src/video/Renderer.hh` ほか | 15bit パレット更新の通知 |
+| `src/imgui/ImGuiVdpRegs.cc/.hh`, `ImGuiPalette.cc/.hh`, `ImGuiBitmapViewer.cc/.hh`, `ImGuiSpriteViewer.cc/.hh` | デバッガの V9968 対応（レジスタ、256 色パレット、256KB VRAM、スプライトモード 3） |
 | `src/V9968SystemController.cc/.hh`（新規） | System Controller（I/O #40-#4F）と Config ROM |
 | `src/video/Geo3DCore.cc/.hh`（新規、Alex Moncks 氏作・Hesoten 氏がエンジンクロックを追加・MIT） | Geo3D のコア |
 | `src/video/Geo3D.cc/.hh`（新規、Alex Moncks 氏作をもとにタイミング部分を書き直し・MIT） | Geo3D の openMSX デバイス |

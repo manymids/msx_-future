@@ -164,6 +164,9 @@ public:
 		return isV9968() && ((controlRegs[21] & 0x01) == 0);
 	}
 
+	/** V9968 Port#4 as the CPU would read it (debugger, no side effects). */
+	[[nodiscard]] uint8_t peekPort4(EmuTime time) const { return readPort4(time); }
+
 	/** V9968 R#20 (Mode5) bits. All return false on other VDPs. */
 	[[nodiscard]] uint8_t getReg20() const { return isV9968() ? controlRegs[20] : 0; }
 	[[nodiscard]] bool isHighSpeedCmd()       const { return (getReg20() & 0x01) != 0; } // HS

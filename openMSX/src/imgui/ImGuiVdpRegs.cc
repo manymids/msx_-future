@@ -169,6 +169,52 @@ static constexpr auto registerDescriptions = std::array{
 	RD{{" 1 ", " 1 ", " 1 ", " 1 ", " 1 ", " 1 ", " 1 ", "BX8"}, "Border X register high"}, // S#9
 };
 
+// V9968 (https://github.com/hra1129/V9968_Cartridge): registers that differ
+// from the V9958.
+static constexpr auto v9968Descriptions = std::array{
+	std::pair<uint8_t, RD>{2,  RD{{"A17", "A16", "A15", "A14", "A13", "A12", "A11", "A10"}, "Pattern name table base address register (A17: V9968 extended mode)"}},
+	std::pair<uint8_t, RD>{4,  RD{{" 0 ", "A17", "A16", "A15", "A14", "A13", "A12", "A11"}, "Pattern generator table base address register"}},
+	std::pair<uint8_t, RD>{6,  RD{{" 0 ", "A17", "A16", "A15", "A14", "A13", "A12", "A11"}, "Sprite pattern generator table base address register"}},
+	std::pair<uint8_t, RD>{10, RD{{" 0 ", " 0 ", " 0 ", " 0 ", "A17", "A16", "A15", "A14"}, "Color table base address register high"}},
+	std::pair<uint8_t, RD>{11, RD{{" 0 ", " 0 ", " 0 ", " 0 ", " 0 ", "A17", "A16", "A15"}, "Sprite attribute table base address register high"}},
+	std::pair<uint8_t, RD>{14, RD{{" 0 ", " 0 ", " 0 ", " 0 ", "A17", "A16", "A15", "A14"}, "VRAM Access base address register"}},
+	std::pair<uint8_t, RD>{20, RD{{"S16", "CEI", "FIL", "EPL", "SP3", "ILN", "SVN", "HS "}, "Mode register 5 (V9968)"}},
+	std::pair<uint8_t, RD>{21, RD{{" - ", " - ", " - ", " - ", " - ", " - ", " - ", "V58"}, "Mode register 6 (V9968, V58 = 1: V9958 compatible mode)"}},
+	std::pair<uint8_t, RD>{25, RD{{"SPS", "CMD", "VDS", "YAE", "YJK", "WTE", "MSK", "SP2"}, "V9958 control register (SPS: V9968 sprite priority rotation)"}},
+	std::pair<uint8_t, RD>{33, RD{{"FA15", "FA14", "FA13", "FA12", "SX11", "SX10", "SX9", "SX8"}, "Source X high register / font address (LFMM)"}},
+	std::pair<uint8_t, RD>{34, RD{{"SY7", "SY6", "SY5", "SY4", "SY3", "SY2", "FA17", "FA16"}, "Source Y low register / font address (LFMM)"}},
+	std::pair<uint8_t, RD>{35, RD{{" 0 ", " 0 ", " 0 ", "SY12", "SY11", "SY10", "SY9", "SY8"}, "Source Y high register"}},
+	std::pair<uint8_t, RD>{39, RD{{" 0 ", " 0 ", " 0 ", " 0 ", " 0 ", "DY10", "DY9", "DY8"}, "Destination Y high register"}},
+	std::pair<uint8_t, RD>{41, RD{{" 0 ", " 0 ", " 0 ", " 0 ", " 0 ", "NX10", "NX9", "NX8"}, "Number of dots X high register"}},
+	std::pair<uint8_t, RD>{43, RD{{" 0 ", " 0 ", " 0 ", " 0 ", " 0 ", "NY10", "NY9", "NY8"}, "Number of dots Y high register"}},
+	std::pair<uint8_t, RD>{45, RD{{"FG4", "XHR", "MXD", "MXS", "DIY", "DIX", "EQ ", "MAJ"}, "Argument register (FG4/XHR: V9968 extended mode, MXC in compatible mode)"}},
+	std::pair<uint8_t, RD>{47, RD{{"VX7", "VX6", "VX5", "VX4", "VX3", "VX2", "VX1", "VX0"}, "LRMM vector X low register (8.8 fixed point)"}},
+	std::pair<uint8_t, RD>{48, RD{{"VX15", "VX14", "VX13", "VX12", "VX11", "VX10", "VX9", "VX8"}, "LRMM vector X high register"}},
+	std::pair<uint8_t, RD>{49, RD{{"VY7", "VY6", "VY5", "VY4", "VY3", "VY2", "VY1", "VY0"}, "LRMM vector Y low register (8.8 fixed point)"}},
+	std::pair<uint8_t, RD>{50, RD{{"VY15", "VY14", "VY13", "VY12", "VY11", "VY10", "VY9", "VY8"}, "LRMM vector Y high register"}},
+	std::pair<uint8_t, RD>{51, RD{{"X7 ", "X6 ", "X5 ", "X4 ", "X3 ", "X2 ", "X1 ", "X0 "}, "LRMM window start X low register (WSX)"}},
+	std::pair<uint8_t, RD>{52, RD{{" 0 ", " 0 ", " 0 ", " 0 ", " 0 ", " 0 ", " 0 ", "X8 "}, "LRMM window start X high register (WSX)"}},
+	std::pair<uint8_t, RD>{53, RD{{"Y7 ", "Y6 ", "Y5 ", "Y4 ", "Y3 ", "Y2 ", "Y1 ", "Y0 "}, "LRMM window start Y low register (WSY)"}},
+	std::pair<uint8_t, RD>{54, RD{{" 0 ", " 0 ", " 0 ", " 0 ", " 0 ", "Y10", "Y9 ", "Y8 "}, "LRMM window start Y high register (WSY)"}},
+	std::pair<uint8_t, RD>{55, RD{{"X7 ", "X6 ", "X5 ", "X4 ", "X3 ", "X2 ", "X1 ", "X0 "}, "LRMM window end X low register (WEX)"}},
+	std::pair<uint8_t, RD>{56, RD{{" 0 ", " 0 ", " 0 ", " 0 ", " 0 ", " 0 ", " 0 ", "X8 "}, "LRMM window end X high register (WEX)"}},
+	std::pair<uint8_t, RD>{57, RD{{"Y7 ", "Y6 ", "Y5 ", "Y4 ", "Y3 ", "Y2 ", "Y1 ", "Y0 "}, "LRMM window end Y low register (WEY)"}},
+	std::pair<uint8_t, RD>{58, RD{{" 0 ", " 0 ", " 0 ", " 0 ", " 0 ", "Y10", "Y9 ", "Y8 "}, "LRMM window end Y high register (WEY)"}},
+	std::pair<uint8_t, RD>{65, RD{{"FL ", "LPS", "ID4", "ID3", "ID2", "ID1", "ID0", "FH "}, "Status register 1 (V9968 ID: 00010 compatible / 00011 extended)"}},
+};
+
+static const VDP* g_vdp; // HACK: global!!
+
+static const RegisterDescription& getDescription(uint8_t reg)
+{
+	if (g_vdp && g_vdp->isV9968()) {
+		for (const auto& [r, d] : v9968Descriptions) {
+			if (r == reg) return d;
+		}
+	}
+	return registerDescriptions[reg];
+}
+
 struct SubFunction {
 	uint8_t reg = uint8_t(-1);
 	uint8_t mask = 0;
@@ -186,7 +232,6 @@ using namespace std::literals;
 static TemporaryString noExplanation(uint32_t) { return TemporaryString{}; }
 static TemporaryString spacing(uint32_t) { return TemporaryString("\n"); }
 
-static const VDP* g_vdp; // HACK: global!!
 static std::array<uint8_t, 64 + 10> registerValues; // HACK: global!!
 static uint8_t getMode() { return uint8_t(((registerValues[1] & 0x18) >> 3) | ((registerValues[0] & 0x0E) << 1)); }
 static bool isText2Mode() { return getMode() == 0b01010; } // Note: M1 and M2 swapped!
@@ -348,6 +393,27 @@ static constexpr auto regFunctions = std::array{
 	R{{S{25, 0x04}}, "enable/disable WAIT (not used on MSX)", &noExplanation},
 	R{{S{25, 0}}, "", &spacing},
 
+	// V9968 registers (the displayFunc returns "" on other VDPs, where
+	// R#20/21 are the color burst registers)
+	R{{S{20, 0x80}}, "S16: 16 sprites per line in sprite mode 1/2",
+	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat(v ? 16 : (g_vdp->isSpriteMode3() ? 16 : 8), " sprites/line, ") : TemporaryString(""); }},
+	R{{S{20, 0x08}}, "SP3: sprite mode 3",
+	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat("sprite mode ", v ? "3"sv : "1/2"sv, ", ") : TemporaryString(""); }},
+	R{{S{20, 0x02}}, "SVNS: sprites are not affected by R#23",
+	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat("sprites ", v ? "ignore"sv : "follow"sv, " R#23\n") : TemporaryString(""); }},
+	R{{S{20, 0x10}}, "EPAL: extended (15-bit, 256 entry) palette",
+	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat(v ? "extended"sv : "V9938"sv, " palette, ") : TemporaryString(""); }},
+	R{{S{20, 0x20}}, "FIL: flat interlace",
+	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat(v ? "flat"sv : "normal"sv, " interlace\n") : TemporaryString(""); }},
+	R{{S{20, 0x40}}, "CEIE: command end interrupt",
+	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat("command end interrupt ", v ? "on"sv : "off"sv, ", ") : TemporaryString(""); }},
+	R{{S{20, 0x04}}, "ILNS: R#19 is an absolute line number (not affected by R#23)",
+	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat("line interrupt ", v ? "absolute"sv : "relative to R#23"sv, ", ") : TemporaryString(""); }},
+	R{{S{20, 0x01}}, "HS: high-speed command mode",
+	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat(v ? "high-speed"sv : "normal-speed"sv, " commands\n") : TemporaryString(""); }},
+	R{{S{21, 0x01}}, "V58: V9958 compatible mode",
+	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat(v ? "V9958 compatible"sv : "V9968 extended"sv, " mode\n") : TemporaryString(""); }},
+
 	// Command registers
 	R{{S{46, 0xF0}}, "command code", [](uint32_t v) {
 		static constexpr std::array<zstring_view, 16> COMMANDS = {
@@ -472,7 +538,7 @@ void ImGuiVdpRegs::drawSection(std::span<const uint8_t> showRegisters, std::span
 			auto reg = showRegisters[i];
 			// note:  0..63  regular register
 			//       64..73  status register
-			const auto& rd = registerDescriptions[reg];
+			const auto& rd = getDescription(reg);
 			if (ImGui::TableNextColumn()) {
 				auto name = tmpStrCat(reg < 64 ? "R#"sv : "S#"sv, reg < 64 ? reg : reg - 64);
 				ImGui::AlignTextToFramePadding();
@@ -578,6 +644,7 @@ void ImGuiVdpRegs::paint(MSXMotherBoard* motherBoard)
 		auto time = motherBoard->getCurrentTime();
 		const bool tms99x8 = vdp->isMSX1VDP();
 		const bool v9958 = vdp->hasYJK();
+		const bool v9968 = vdp->isV9968();
 
 		g_vdp = vdp;
 		for (auto reg : xrange(64)) {
@@ -607,7 +674,9 @@ void ImGuiVdpRegs::paint(MSXMotherBoard* motherBoard)
 			im::TreeNode("Color registers", &openColor, [&]{
 				static constexpr auto colorRegs1 = std::to_array<uint8_t>({7});
 				static constexpr auto colorRegs2 = std::to_array<uint8_t>({7, 12, 13, 20, 21, 22});
-				auto colorRegs = tms99x8 ? make_span(colorRegs1) : make_span(colorRegs2);
+				static constexpr auto colorRegs3 = std::to_array<uint8_t>({7, 12, 13});
+				auto colorRegs = tms99x8 ? make_span(colorRegs1)
+				               : v9968 ? make_span(colorRegs3) : make_span(colorRegs2);
 				drawSection(colorRegs, registerValues, *vdp, time);
 			});
 			if (!tms99x8) {
@@ -631,13 +700,32 @@ void ImGuiVdpRegs::paint(MSXMotherBoard* motherBoard)
 					drawSection(v9958Regs, registerValues, *vdp, time);
 				});
 			}
+			if (v9968) {
+				im::TreeNode("V9968 registers", &openV9968, [&]{
+					static constexpr auto v9968Regs = std::to_array<uint8_t>({20, 21});
+					drawSection(v9968Regs, registerValues, *vdp, time);
+					auto p4 = vdp->peekPort4(time);
+					ImGui::StrCat("Port#4: 0x", hex_string<2>(p4),
+					              (p4 & 0x80) ? "  extended registers locked" : "  extended registers unlocked",
+					              (p4 & 0x04) ? "  CI" : "", (p4 & 0x02) ? "  LI" : "",
+					              (p4 & 0x01) ? "  FI" : "");
+					ImGui::StrCat(vdp->isV9968ExtMode() ? "Extended mode" : "V9958 compatible mode",
+					              "  VRAM pointer 0x", hex_string<5>(
+					                  ((registerValues[14] & 0x0F) << 14) | vdp->getVramPointer()));
+				});
+			}
 		});
 		if (!tms99x8) {
 			im::TreeNode("Command registers", &openCommand, [&]{
 				static constexpr auto cmdRegs = std::to_array<uint8_t>({
 					32, 33, 34, 35,  36, 37, 38, 39,  40, 41, 42, 43,  44, 45, 46
 				});
-				drawSection(cmdRegs, registerValues, *vdp, time);
+				static constexpr auto cmdRegs9968 = std::to_array<uint8_t>({
+					32, 33, 34, 35,  36, 37, 38, 39,  40, 41, 42, 43,  44, 45, 46,
+					47, 48, 49, 50,  51, 52, 53, 54,  55, 56, 57, 58
+				});
+				drawSection(v9968 ? make_span(cmdRegs9968) : make_span(cmdRegs),
+				            registerValues, *vdp, time);
 			});
 		}
 		im::TreeNode("Status registers", &openStatus, [&]{

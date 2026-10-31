@@ -10,6 +10,8 @@
 
 namespace openmsx {
 
+class VDP;
+
 class ImGuiSpriteViewer final : public ImGuiPart
 {
 public:
@@ -60,6 +62,14 @@ private:
 	gl::Texture zoomGridTex{gl::Null{}};
 	gl::Texture checkerTex {gl::Null{}};
 	gl::Texture renderTex  {gl::Null{}};
+	gl::Texture mode3SheetTex{gl::Null{}};
+
+	// V9968 sprite mode 3
+	void paintMode3(VDP& vdp);
+	int mode3Sheet = 0;     // PTS 0-7
+	int mode3PalSet = 0;    // PS 0-15
+	int mode3Zoom = 1;      // 0->1x, 1->2x, ...
+	int mode3Selected = -1; // plane
 	gl::vecN<2, int> gridPosition;
 
 	static constexpr auto validSizes = {8, 16};
