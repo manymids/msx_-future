@@ -5,6 +5,7 @@
 #include "ImGuiPart.hh"
 
 #include <array>
+#include <string>
 #include <cstdint>
 #include <span>
 
@@ -33,6 +34,7 @@ private:
 	static constexpr int PALETTE_CUSTOM = 1;
 	static constexpr int PALETTE_FIXED = 2;
 	int selectedColor = 0;
+	std::string vdpName = "VDP";
 	int selectedColor15 = 0; // V9968 extended palette
 	void paintV9968(VDP& vdp, MSXMotherBoard& motherBoard);
 

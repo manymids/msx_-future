@@ -171,7 +171,7 @@ void ImGuiPalette::paint(MSXMotherBoard* motherBoard)
 {
 	if (!window.open) return;
 	im::Window("Palette editor", window, [&]{
-		VDP* vdp = motherBoard ? dynamic_cast<VDP*>(motherBoard->findDevice("VDP")) : nullptr; // TODO name based OK?
+		VDP* vdp = motherBoard ? selectVDP(*motherBoard, vdpName) : nullptr;
 
 		ImGui::RadioButton("VDP palette", &whichPalette, PALETTE_VDP);
 		ImGui::SameLine();

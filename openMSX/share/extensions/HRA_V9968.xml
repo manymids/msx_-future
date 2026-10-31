@@ -1,0 +1,24 @@
+<?xml version="1.0" ?>
+<!DOCTYPE msxconfig SYSTEM 'msxconfig2.dtd'>
+<msxconfig>
+  <info>
+    <name>HRA_V9968</name>
+    <manufacturer>HRA!</manufacturer>
+    <code>V9968 Cartridge</code>
+    <release_year>2026</release_year>
+    <description>V9968 Cartridge (https://github.com/hra1129/V9968_Cartridge) as a second VDP on ports 0x88-0x8C, with its System Controller (switched I/O 0x40-0x4F, ID 0x80). Its picture is a separate video source: "set videosource V9968" (back: "set videosource MSX"). Add -ext geo3d88 for the geo3d coprocessor on 0x8D/0x8F.</description>
+    <type>graphics expansion</type>
+  </info>
+  <devices>
+    <VDP id="V9968">
+      <io base="0x88" num="5" type="O"/>
+      <io base="0x88" num="2" type="I"/>
+      <io base="0x8C" num="1" type="I"/>
+      <version>V9968</version>
+      <vram>256</vram>
+    </VDP>
+    <V9968SystemController id="V9968 System Controller">
+      <sramname>v9968-cartridge-configrom.flash</sramname>
+    </V9968SystemController>
+  </devices>
+</msxconfig>

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
 
 namespace openmsx {
 
@@ -42,6 +43,7 @@ private:
 	bool openAccess = false;
 	bool openV9958 = false;
 	bool openV9968 = false;
+	std::string vdpName = "VDP";
 	bool openCommand = false;
 	bool openStatus = false;
 

@@ -287,7 +287,7 @@ void ImGuiSpriteViewer::paint(MSXMotherBoard* motherBoard)
 
 	ImGui::SetNextWindowSize({748, 1010}, ImGuiCond_FirstUseEver);
 	im::Window(title.c_str(), &show, [&]{
-		auto* vdp = dynamic_cast<VDP*>(motherBoard->findDevice("VDP")); // TODO name based OK?
+		auto* vdp = selectVDP(*motherBoard, vdpName);
 		if (!vdp) return;
 		const auto& vram = vdp->getVRAM().getData();
 

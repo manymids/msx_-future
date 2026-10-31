@@ -64,7 +64,7 @@ vvp -n tbs.vvp +stim=texdemo_sys.txt +frames=texdemo_rtl.hex | grep Sistema
 python3 -c "
 rom = bytearray(16384); rom[0:4] = b'AB\x10\x40'; rom[0x10:0x13] = bytes([0xF3, 0x18, 0xFE])
 open('$W/idle.rom', 'wb').write(rom)"
-OPENMSX=$(ls "$OMSX"/derived/*/bin/openmsx | head -1)
+OPENMSX=$(ls -t "$OMSX"/derived/*/bin/openmsx | head -1)
 RUN=""
 [ -z "$DISPLAY" ] && RUN="xvfb-run -a"
 G3_HS=1 G3_STIM=$SIM/texdemo_sys.txt G3_OUT=$SIM/texdemo_emu.hex \

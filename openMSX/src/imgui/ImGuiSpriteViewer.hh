@@ -37,6 +37,7 @@ private:
 	bool overrideAtt    = false;
 	bool overrideScroll = false;
 	bool overrideLines  = false;
+	std::string vdpName = "VDP";
 	int manualMode = 1;
 	int manualSize = 8;
 	int manualMag = 0;

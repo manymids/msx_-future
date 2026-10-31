@@ -37,6 +37,7 @@ public:
 private:
 	std::string title;
 
+	std::string vdpName = "VDP";
 	int bitmapScrnMode = 0;
 	int bitmapPage = 0; // 0-3 or 0-1 depending on screen mode (V9968 256kB: 0-7 or 0-3), -1 for all pages
 	int bitmapLines = 1; // 0->192, 1->212, 2->256

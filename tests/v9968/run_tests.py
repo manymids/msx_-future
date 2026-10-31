@@ -34,7 +34,8 @@ MACHINE = 'C-BIOS_MSX2++_V9968'
 
 def find_openmsx():
     cands = glob.glob(os.path.join(HERE, '..', '..', 'openMSX', 'derived', '*', 'bin', 'openmsx'))
-    return os.path.abspath(cands[0]) if cands else 'openmsx'
+    # the most recently built flavour
+    return os.path.abspath(max(cands, key=os.path.getmtime)) if cands else 'openmsx'
 
 
 def make_idle_rom(path):
@@ -45,9 +46,19 @@ def make_idle_rom(path):
         f.write(rom)
 
 
-def run_openmsx(openmsx, args, shotdir, timeout=300):
+def test_args(script):
+    """openMSX arguments of a test: '# openmsx-args: ...' on its first
+    line, otherwise the V9968 machine."""
+    with open(script) as f:
+        first = f.readline()
+    if first.startswith('# openmsx-args:'):
+        return first.split(':', 1)[1].split()
+    return ['-machine', MACHINE]
+
+
+def run_openmsx(openmsx, args, shotdir, timeout=300, machine_args=None):
     env = dict(os.environ, SHOTDIR=shotdir)
-    cmd = [openmsx, '-machine', MACHINE] + args
+    cmd = [openmsx] + (machine_args or ['-machine', MACHINE]) + args
     if not os.environ.get('DISPLAY') and shutil.which('xvfb-run'):
         cmd = ['xvfb-run', '-a', '-s', '-screen 0 1024x768x24'] + cmd
     p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
@@ -112,6 +123,12 @@ def check_images(shotdir):
     b = img('basic_epal')
     check('G7 EPAL border color', b.getpixel((5, 5)) == (255, 0, 131))
     check('G7 EPAL pixels, VRAM page 2 (A17)', b.getpixel((100, 16)) == (255, 0, 131))
+    # second VDP (HRA_V9968 extension): its own video source
+    v = img('vdp2_v9968')
+    m = img('vdp2_msx')
+    check('2nd VDP picture: backdrop is its palette 1 (red)', v.getpixel((5, 5)) == (255, 0, 0))
+    check('2nd VDP picture: VRAM written through #88 (green)', v.getpixel((40, 14)) == (0, 255, 0))
+    check('internal VDP picture is not the V9968 one', m.getpixel((5, 5)) != (255, 0, 0))
     return fails
 
 
@@ -129,7 +146,8 @@ def main():
 
     total = 0
     for t in sorted(glob.glob(os.path.join(HERE, 't_*.tcl'))):
-        out = run_openmsx(a.openmsx, ['-cart', idle, '-script', t], shotdir)
+        out = run_openmsx(a.openmsx, ['-cart', idle, '-script', t], shotdir,
+                          machine_args=test_args(t))
         lines = [l for l in out.splitlines() if l.startswith(('PASS', 'FAIL'))]
         print('== %s' % os.path.basename(t))
         for l in lines:

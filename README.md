@@ -63,6 +63,22 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 </VDP>
 ```
 
+### カートリッジとして（2 台目の VDP、#88）
+
+V9968 Cartridge を本体 VDP とは別の 2 台目の VDP として、どのマシンにも挿せます。
+拡張 `HRA_V9968` が V9968（ポート #88-#8C、デバイス名 `V9968`）と System Controller を、
+`geo3d88` が Geo3D（#8D/#8F）を追加します。
+
+```bash
+openmsx -machine C-BIOS_MSX2+ -ext HRA_V9968 -ext geo3d88 -cart game.rom
+```
+
+V9968 の画面は別のビデオソースです。`set videosource V9968` で切り替え、`set videosource MSX` で
+本体 VDP の画面に戻ります（GFX9000 と同じ仕組みで、Settings → Video の「Video source to display」からも選べます）。
+デバッガ（ImGui）の VDP レジスタ・パレット・ビットマップ・スプライトの各ウィンドウには VDP の選択欄が出ます。
+Tcl のデバッガブルは `V9968 regs`、`V9968 VRAM`、`physical V9968 VRAM` などの名前になります。
+本体 VDP の割り込みとカートリッジの割り込みは同じ /INT 線につながります。
+
 ## 実装した V9968 の機能
 
 リセット直後は互換モード（R#21 V58=1）で V9958 と同じに振る舞い、
@@ -100,8 +116,8 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 
 ### 未実装
 
-- 2nd VDP（ベースアドレス #88）としての搭載。openMSX は VDP を 1 台しか表示できないため、
-  内蔵 VDP を V9968 に置き換えたマシンとして実装しています。
+- 2 台目の VDP の画面を本体 VDP の画面と重ねて（スーパーインポーズで）表示することはできません。
+  ビデオソースの切り替えで片方ずつ表示します。
 - R#18 の表示位置調整、ハードウェアのタイミングの細部は V9958 の実装をそのまま使っています。
 - コマンド実行速度は「表示中（VRAM アクセスタイミング B のみ空き）」と「ブランキング中（A・B とも空き）」の
   2 通りの平均値です。CPU の VRAM アクセスやスプライト取り込みとの競合までは再現していません。
@@ -158,7 +174,7 @@ sh tests/v9968/geo3d_rtl_compare.sh /tmp/geo3d_work
 
 | ファイル | 内容 |
 |---|---|
-| `src/video/VDP.cc/.hh` | V9968 バージョン、Port#4、R#20/R#21、ロック、256 エントリパレット、VRAM ポインタ、ILNS、CEIE、セーブステート |
+| `src/video/VDP.cc/.hh` | V9968 バージョン、Port#4、R#20/R#21、ロック、256 エントリパレット、VRAM ポインタ、ILNS、CEIE、セーブステート、MSX エンジン（T9769）の I/O ウェイトを #98 の VDP だけに適用 |
 | `src/video/VDPCmdEngineV9968.cc`（新規） | V9968 用コマンドエンジン（全 16 コマンド） |
 | `src/video/VDPCmdEngine.cc/.hh` | V9968 用エンジンへの切り替え、追加レジスタ |
 | `src/video/SpriteChecker.cc/.hh` | S16/SVNS/SPS/パレットセット、スプライトモード 3 |
@@ -174,6 +190,8 @@ sh tests/v9968/geo3d_rtl_compare.sh /tmp/geo3d_work
 | `tools/geo3d_replay.cc`, `tools/geo3d_smoke.tcl`, `share/extensions/geo3d.xml`, `geo3d88.xml`（同上） | 照合用ツール、拡張機能定義（他機種に Geo3D を追加する場合 `-ext geo3d`） |
 | `src/MSXSwitchedDevice.hh`, `src/MSXDeviceSwitch.cc` | 拡張 I/O で別 ID が選ばれたことをデバイスへ通知 |
 | `Contrib/cbios/C-BIOS_MSX2++_V9968.xml`, `C-BIOS_V9968_JP.xml`（新規） | V9968 搭載マシン（System Controller・Geo3D 付き） |
+| `share/extensions/HRA_V9968.xml`（新規） | 2 台目の VDP としての V9968 Cartridge（#88-#8C）と System Controller |
+| `src/MSXMotherBoard.hh`, `src/imgui/ImGuiUtils.cc/.hh` | デバイス一覧の取得、デバッガの VDP 選択欄 |
 
 ## ライセンス
 

@@ -120,7 +120,7 @@ void ImGuiBitmapViewer::paint(MSXMotherBoard* motherBoard)
 
 	ImGui::SetNextWindowSize({528, 620}, ImGuiCond_FirstUseEver);
 	im::Window(title.c_str(), &show, [&]{
-		auto* vdp = dynamic_cast<VDP*>(motherBoard->findDevice("VDP")); // TODO name based OK?
+		auto* vdp = selectVDP(*motherBoard, vdpName);
 		if (!vdp || vdp->isMSX1VDP()) return;
 
 		auto parseMode = [](DisplayMode mode) {

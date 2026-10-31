@@ -14,6 +14,8 @@
 #include "SymbolManager.hh"
 #include "TclObject.hh"
 #include "VideoSourceSetting.hh"
+#include "MSXMotherBoard.hh"
+#include "VDP.hh"
 
 #include <imgui.h>
 #include <imgui_stdlib.h>
@@ -231,6 +233,34 @@ void ComboBox(Setting& setting, EnumToolTips toolTips)
 {
 	std::string name(setting.getBaseName());
 	ComboBox(name.c_str(), setting, toolTips);
+}
+
+VDP* selectVDP(MSXMotherBoard& motherBoard, std::string& name)
+{
+	std::vector<VDP*> vdps;
+	for (auto* dev : motherBoard.getDevices()) {
+		if (auto* v = dynamic_cast<VDP*>(dev)) vdps.push_back(v);
+	}
+	if (vdps.empty()) return nullptr;
+	std::ranges::sort(vdps, {}, [](const VDP* v) {
+		// the machine's own VDP first
+		return std::pair(v->getName() != "VDP", v->getName());
+	});
+	auto it = std::ranges::find(vdps, name, &VDP::getName);
+	VDP* result = (it != vdps.end()) ? *it : vdps.front();
+	name = result->getName();
+	if (vdps.size() > 1) {
+		ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+		im::Combo("VDP##select", name.c_str(), [&]{
+			for (auto* v : vdps) {
+				if (ImGui::Selectable(v->getName().c_str(), v == result)) {
+					result = v;
+					name = v->getName();
+				}
+			}
+		});
+	}
+	return result;
 }
 
 void ComboBox(VideoSourceSetting& setting) // TODO share code with EnumSetting?

@@ -161,7 +161,16 @@ VDP::VDP(const DeviceConfig& config)
 		"default_dot_clock_direction_callback",
 		Setting::Save::YES)
 	, cpu(getCPU()) // used frequently, so cache it
-	, fixedVDPIOdelayCycles(getDelayCycles(getMotherBoard().getMachineConfig()->getConfig().getChild("devices")))
+	, fixedVDPIOdelayCycles([&]() -> uint8_t {
+		// The engine's delay only applies to the machine's own VDP ports
+		// (#98-#9B); not to e.g. a V9968 cartridge on #88.
+		for (const auto* io : getDeviceConfig().getChildren("io")) {
+			if ((io->getAttributeValueAsInt("base", 0) & 0xFC) == 0x98) {
+				return getDelayCycles(getMotherBoard().getMachineConfig()->getConfig().getChild("devices"));
+			}
+		}
+		return 0;
+	}())
 {
 	// Current general defaults for saturation:
 	// - Any MSX with a TMS9x18 VDP: SatPr=SatPb=100%

@@ -148,6 +148,8 @@ class IntegerSetting;
 class Interpreter;
 class Setting;
 class SymbolManager;
+class MSXMotherBoard;
+class VDP;
 class VideoSourceSetting;
 
 struct EnumToolTip {
@@ -303,6 +305,11 @@ void ComboBox(Setting& setting, EnumToolTips toolTips = {}); // must be an EnumS
 void ComboBox(const char* label, Setting& setting, EnumToolTips toolTips = {}); // must be an EnumSetting
 void ComboBox(const char* label, Setting& setting, function_ref<std::string(const std::string&)> displayValue, EnumToolTips toolTips = {});
 void ComboBox(VideoSourceSetting& setting);
+/** The VDP named 'name', or the first VDP when there is none by that name
+  * (then 'name' is updated). With more than one VDP (e.g. the V9968
+  * Cartridge next to the machine's own VDP) this draws a combo box to
+  * choose one. */
+VDP* selectVDP(MSXMotherBoard& motherBoard, std::string& name);
 void ComboBox(const char* label, VideoSourceSetting& setting);
 
 const char* getComboString(int item, const char* itemsSeparatedByZeros);
