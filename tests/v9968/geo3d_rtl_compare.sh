@@ -67,7 +67,7 @@ open('$W/idle.rom', 'wb').write(rom)"
 OPENMSX=$(ls "$OMSX"/derived/*/bin/openmsx | head -1)
 RUN=""
 [ -z "$DISPLAY" ] && RUN="xvfb-run -a"
-G3_STIM=$SIM/texdemo_sys.txt G3_OUT=$SIM/texdemo_emu.hex \
+G3_HS=1 G3_STIM=$SIM/texdemo_sys.txt G3_OUT=$SIM/texdemo_emu.hex \
 	$RUN "$OPENMSX" -machine C-BIOS_MSX2++_V9968 -cart "$W/idle.rom" \
 	-script "$HERE/geo3d_sys_replay.tcl" 2>&1 | grep replayed
 cmp texdemo_rtl.hex texdemo_emu.hex

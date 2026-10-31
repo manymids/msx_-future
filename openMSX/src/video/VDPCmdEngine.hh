@@ -259,7 +259,7 @@ private:
 	void v9968Pset(unsigned x, unsigned y, uint8_t src, EmuTime time);
 	[[nodiscard]] unsigned v9968PixelsPerLine() const;
 	[[nodiscard]] bool v9968OutX(int x) const;
-	void v9968EstimateFinish(unsigned ticksPerUnit);
+	void v9968EstimateFinish(unsigned ticksPerUnit, unsigned unitsPerLine = 0);
 
 private:
 	/** The VDP this command engine is part of.

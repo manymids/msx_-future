@@ -83,7 +83,7 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 | コマンド | **LRMM**（回転・拡大縮小転送、R#47-50 回転ベクトル、R#51-58 参照ウィンドウ、XHR）、**LFMC**、**LFMM**（R#32-34 フォントアドレス、R#12 背景色）。互換モードでは STOP 扱い | 8.14-8.17 |
 | コマンド | FG4（どの画面モードでも Graphic4 形式で描画）、予約論理演算 = IMP/TIMP、T 系の透明判定はソースのバイト全体 | 8.1 |
 | 割り込み | コマンド終了割り込み (CEIE)、ILNS（R#19 を絶対ライン番号として扱う） | 10 |
-| その他 | HS（高速コマンドモード：コマンドをほぼ瞬時に実行）、セーブステート対応 | 3.1, 11.6 |
+| その他 | コマンド実行速度（通常モード・HS、表示中・ブランキング中を RTL で実測した値）、セーブステート対応 | 3.1, 11.6 |
 | Geo3D | 3D コプロセッサ geo3d v2.0（ポート #9D 索引/状態・#9F データ）。即時モード（頂点の回転・平行移動・透視投影）と Phase-2 エンジン（頂点/辺/面/テクスチャ座標ストリーム、クリッピング、背面カリング、陰影、画家のアルゴリズム、LINE による面塗り、LRMM によるテクスチャ、v2.0 の 1023 要素・拡張モード・VFIRST/EFIRST/FFIRST）。エンジンの処理時間も RTL のクロック単位で再現（各コマンドが用意できる時刻、1 エントリの保持レジスタ、1 クロック 1 レジスタの書き込み、CE 立ち下がり待ち、R_DRAIN で RUN busy 解除） | 9 |
 | System Controller | I/O #40-#4F（拡張 I/O、ID #80）。デバイス選択 #01、Config ROM 読み書き機能 #01、8MB SPI フラッシュ（永続化）の読み出し・書き込み・64KB 消去・チップ消去・ステータス（BUSY）・ページ書き込み/読み出し（256 バイトバッファ、境界超過エラー #4E）、能力識別 #4F=#A1。コマンド実行中は応答しない動作とフラッシュの書き込み/消去時間も再現 | doc/spec/system_controller.md |
 
@@ -102,6 +102,9 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 - 2nd VDP（ベースアドレス #88）としての搭載。openMSX は VDP を 1 台しか表示できないため、
   内蔵 VDP を V9968 に置き換えたマシンとして実装しています。
 - R#18 の表示位置調整、ハードウェアのタイミングの細部は V9958 の実装をそのまま使っています。
+- コマンド実行速度は「表示中（VRAM アクセスタイミング B のみ空き）」と「ブランキング中（A・B とも空き）」の
+  2 通りの平均値です。CPU の VRAM アクセスやスプライト取り込みとの競合までは再現していません。
+  CPU 転送系のコマンド（LMMC/HMMC/LFMC/LMCM）は CPU 側の速度で決まるため即時処理です。
 - ImGui デバッガのスプライトビューアはスプライトモード 3 を表示しません。
 
 ## テスト
@@ -113,6 +116,23 @@ python3 tests/v9968/run_tests.py --samples path/to/V9968_samples
 openMSX を Tcl スクリプトで動かし、ポート (#98-#9C) を直接操作してレジスタ・VRAM・割り込み・
 スクリーンショットを検査します（ディスプレイが無い環境では `xvfb-run` を使います）。
 `--samples` を付けるとサンプル ROM 8 本も起動してスクリーンショットを保存します。
+
+### コマンド実行速度
+
+V9968 のコマンドエンジンの速度は、hra! 氏の未改変 `vdp_command.v` / `vdp_command_cache.v` を
+`vdp_vram_interface.v` と同じアクセスタイミング（16 クロック周期のタイミング A・B）につないだ
+ベンチ `tests/v9968/rtl/tb_cmd_speed.v` で 85.9MHz クロック数を実測し、コマンドごとに
+1 ドット（バイト）あたりと 1 ラインあたりのコストとして `VDPCmdEngineV9968.cc` に入れています。
+
+```bash
+iverilog -g2005 -o tbspeed.vvp tests/v9968/rtl/tb_cmd_speed.v \
+    <V9968_Cartridge>/fpga/V9968_Cartridge_TangNano20K/src/v9968/vdp_command.v \
+    <V9968_Cartridge>/fpga/V9968_Cartridge_TangNano20K/src/v9968/vdp_command_cache.v
+vvp -n tbspeed.vvp +cmd=80 +nx=64 +ny=16 +hs=0 +slots=1 +mode=g4   # LMMV、通常モード、表示中
+```
+
+`t_speed.tcl`（`run_tests.py` に含まれます）は openMSX 上の実行時間をこの実測値と比べます
+（LMMV/HMMV/LMMM/HMMM、通常・HS、表示中・ブランキング中、誤差 2% 以内）。
 
 ### Geo3D と RTL の照合
 
@@ -128,6 +148,8 @@ sh tests/v9968/geo3d_rtl_compare.sh /tmp/geo3d_work
 3. GEO3D テクスチャデモ（実際の Z80 プログラム）の通信を、hra! 氏の未改変 `vdp_command.v` + Geo3D RTL の
    シミュレーションと、この openMSX の両方で実行し、VRAM の 131 フレームがバイト単位で一致する。
    これは Geo3D と V9968 の LINE/LRMM 実装をまとめて実機 RTL と突き合わせる検査です。
+   RTL のベンチと同じく HS=1 で実行します。最も長い RUN は RTL 3.1ms に対し openMSX 3.6ms
+   （HS=0 では 38.6ms）です。
 
 このほか、Geo3D を使ったゲーム VECTOR RAID（alexmoncks/V9968_Cartridge の
 `geo3d/game/release/GEO3D_SHOOTER_98.ROM`）が `-romtype ASCII16` で動作することを確認しています。

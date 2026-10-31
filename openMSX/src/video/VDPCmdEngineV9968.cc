@@ -23,9 +23,15 @@
 //   interleaved.
 //
 // This file emulates all commands with a single generic per-pixel
-// implementation. Timing uses the same access-slot model as the V9938
-// commands (the V9968 runs the commands with V9938-compatible wait cycles,
-// unless R#20 HS is set, in which case commands are (nearly) instantaneous).
+// implementation.
+//
+// Timing: the cost of each command step was measured on HRA!'s vdp_command.v
+// and vdp_command_cache.v (unmodified) in simulation, with the memory access
+// timings of vdp_vram_interface.v (tests/v9968/rtl/tb_cmd_speed.v). The engine
+// runs at 85.9MHz; in normal mode every step waits ~163 clocks (V9938-like
+// speed), with R#20 HS only 1 clock. Accesses share two memory timings per 16
+// clocks: during the display one of them belongs to the display, which makes
+// high speed commands ~10-15% slower. Costs are in tenths of a clock.
 
 #include "VDPCmdEngine.hh"
 
@@ -33,6 +39,8 @@
 
 #include "EmuTime.hh"
 #include "one_of.hh"
+
+#include <array>
 #include "unreachable.hh"
 
 #include <cassert>
@@ -82,6 +90,38 @@ static constexpr uint8_t logOp(uint8_t op, uint8_t src, uint8_t dst)
 	default: return src;       // IMP and reserved codes
 	}
 }
+
+// Cost of one step in tenths of an 85.9MHz clock, measured on the RTL:
+// {normal + display, normal + blanking, HS + display, HS + blanking}
+struct V9968Cost { std::array<uint16_t, 4> unit, line; };
+static constexpr V9968Cost COST_LMMV  = {{3392, 3376, 133, 115}, {177,  86, 150, 113}};
+static constexpr V9968Cost COST_LMMM  = {{5108, 5082, 192, 174}, {313, 193, 238, 169}};
+static constexpr V9968Cost COST_LRMM  = {{ 192,  174, 192, 174}, {238, 169, 238, 169}}; // no wait counter
+static constexpr V9968Cost COST_HMMV  = {{1679, 1670,  59,  50}, { 73,  33,  81,  25}}; // per byte
+static constexpr V9968Cost COST_HMMM  = {{3400, 3377, 117, 117}, {131, 105, 185, 102}}; // per byte
+static constexpr V9968Cost COST_YMMM  = {{3390, 3370, 124, 123}, {100, 100, 100, 100}}; // per byte
+static constexpr V9968Cost COST_LINE  = {{3450, 3420, 135, 118}, {  0,   0,   0,   0}};
+static constexpr V9968Cost COST_SRCH  = {{1740, 1730, 100,  90}, {  0,   0,   0,   0}};
+static constexpr V9968Cost COST_PSET  = {{3700, 3700, 500, 420}, {  0,   0,   0,   0}}; // whole command
+static constexpr V9968Cost COST_POINT = {{1960, 1960, 320, 320}, {  0,   0,   0,   0}}; // whole command
+// LFMM (no wait counter): a pixel like LMMV in high speed, plus a byte read
+static constexpr V9968Cost COST_LFMM  = {{ 133,  115, 133, 115}, {150, 113, 150, 113}};
+static constexpr uint16_t COST_FONT_BYTE = 80;
+static constexpr uint16_t COST_START = 200; // R#46 write to the first access
+
+using CmdClock10 = Clock<VDP::TICKS_PER_SECOND * 4 * 10>; // tenths of 85.9MHz
+
+/** Advances the command engine's time by measured costs. */
+struct V9968Stepper {
+	EmuTime t;
+	EmuTime limit;
+	bool instant; // 'cmdtiming broken'
+	[[nodiscard]] bool limitReached() const { return t >= limit; }
+	[[nodiscard]] EmuTime getTime() const { return t; }
+	void next(unsigned tenths) {
+		if (!instant) t += CmdClock10::duration(tenths);
+	}
+};
 
 static constexpr int signExtend(int32_t v, int bits)
 {
@@ -166,7 +206,7 @@ void VDPCmdEngine::v9968Pset(unsigned x, unsigned y, uint8_t src, EmuTime time)
 	vram.cmdWrite(addr, b, time);
 }
 
-void VDPCmdEngine::v9968EstimateFinish(unsigned ticksPerUnit)
+void VDPCmdEngine::v9968EstimateFinish(unsigned ticksPerUnit, unsigned unitsPerLine)
 {
 	// Underestimation of the remaining time (only used to know when the
 	// status (CE) can change, and for the command end interrupt).
@@ -174,7 +214,8 @@ void VDPCmdEngine::v9968EstimateFinish(unsigned ticksPerUnit)
 		setStatusChangeTime(EmuTime::zero());
 		return;
 	}
-	unsigned nx = NX ? NX : v9968PixelsPerLine();
+	// (byte commands pass their bytes per line: ANX counts bytes there)
+	unsigned nx = unitsPerLine ? unitsPerLine : (NX ? NX : v9968PixelsPerLine());
 	unsigned units = (ANX < nx) ? (nx - ANX) : 1;
 	auto t = VDP::VDPClock::duration(ticksPerUnit);
 	t *= units;
@@ -392,7 +433,13 @@ void VDPCmdEngine::startV9968(EmuTime time)
 		lrmmX2 = lrmmX;
 		lrmmY2 = lrmmY;
 	}
-	nextAccessSlot(time, startDelta);
+	(void)startDelta; // V9938 timing, not used for the V9968
+	{
+		unsigned ci = (vdp.isHighSpeedCmd() ? 2 : 0) + (vdp.isDisplayEnabled() ? 0 : 1);
+		V9968Stepper s{time, time, vdp.getBrokenCmdTiming()};
+		s.next(COST_START + ((code == C_POINT) ? COST_POINT.unit[ci] : 0));
+		engineTime = s.getTime();
+	}
 	setStatusChangeTime(EmuTime::zero()); // will be refined while executing
 }
 
@@ -423,7 +470,9 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 		return (linesDone >= nyCount) || topDst || topSrc;
 	};
 
-	auto calculator = getSlotCalculator(limit);
+	V9968Stepper calculator{engineTime, limit, vdp.getBrokenCmdTiming()};
+	// cost column: normal/HS, display/blanking
+	unsigned ci = (vdp.isHighSpeedCmd() ? 2 : 0) + (vdp.isDisplayEnabled() ? 0 : 1);
 	switch (code) {
 	case C_POINT:
 		if (calculator.limitReached()) return;
@@ -434,7 +483,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 	case C_PSET: {
 		if (calculator.limitReached()) return;
 		EmuTime t0 = calculator.getTime(); // all accesses of this pixel happen at t0
-		calculator.next(Delta::CMD_24);
+		calculator.next(COST_PSET.unit[ci]);
 		v9968Pset(DX, DY, COL, t0);
 		commandDone(t0);
 		break;
@@ -456,7 +505,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 				break;
 			}
 			ASX = unsigned(nx);
-			calculator.next(Delta::CMD_88);
+			calculator.next(COST_SRCH.unit[ci]);
 		}
 		break;
 	}
@@ -465,9 +514,8 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 		unsigned mask = 0x7FF;
 		while (!calculator.limitReached()) {
 			EmuTime t0 = calculator.getTime(); // all accesses of this pixel happen at t0
-			calculator.next(Delta::CMD_24);
 			v9968Pset(ADX, DY, COL, t0);
-			Delta delta = Delta::CMD_84;
+			unsigned delta = COST_LINE.unit[ci];
 			if ((ARG & MAJ) == 0) {
 				// X-axis is the major direction.
 				ADX += TX;
@@ -482,7 +530,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 						break;
 					}
 					DY = (DY + TY) & yMask;
-					delta = Delta::CMD_84_36;
+					delta = COST_LINE.unit[ci];
 				}
 				ASX = (ASX - NY) & mask;
 			} else {
@@ -495,7 +543,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 				if (ASX < NY) {
 					ASX += NX;
 					ADX += TX;
-					delta = Delta::CMD_84_36;
+					delta = COST_LINE.unit[ci];
 				}
 				ASX = (ASX - NY) & mask;
 				if (ANX++ == NX || v9968OutX(int(ADX))) {
@@ -518,7 +566,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 			uint8_t src = COL;
 			if (code == C_LMMM) {
 				src = v9968Point(ASX, SY);
-				calculator.next(Delta::CMD_32);
+				// (source read: included in the unit cost)
 			} else if (code == C_LRMM) {
 				int rx = signExtend(lrmmX >> 8, 12);
 				int ry = signExtend(lrmmY >> (v9968XHR ? 9 : 8), 13);
@@ -528,12 +576,13 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 				} else {
 					src = v9968Point(unsigned(rx), unsigned(ry));
 				}
-				calculator.next(Delta::CMD_32);
+				// (source read: included in the unit cost)
 			}
-			calculator.next(Delta::CMD_24);
 			v9968Pset(ADX, DY, src, t0);
 
-			Delta delta = (code == C_LMMV) ? Delta::CMD_72 : Delta::CMD_60;
+			const V9968Cost& cc = (code == C_LMMV) ? COST_LMMV
+			                    : (code == C_LMMM) ? COST_LMMM : COST_LRMM;
+			unsigned delta = cc.unit[ci];
 			++ANX;
 			int nx = int(ADX) + TX;
 			int sx = int(ASX) + TX;
@@ -543,7 +592,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 			}
 			if ((ANX >= nxCount) || v9968OutX(nx) ||
 			    (useSY && v9968OutX(sx))) {
-				delta = (code == C_LMMV) ? Delta::CMD_72_58 : Delta::CMD_60_68;
+				delta = cc.unit[ci] + cc.line[ci];
 				if (code == C_LRMM) {
 					// next line: rotate the step vector 90 degrees
 					int f = v9968XHR ? 2 : 1;
@@ -562,7 +611,9 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 			}
 			calculator.next(delta);
 		}
-		if (CMD) v9968EstimateFinish(code == C_LMMV ? 96 : 120);
+		if (CMD) v9968EstimateFinish((code == C_LMMV) ? COST_LMMV.unit[ci] / 40
+		                             : (code == C_LMMM) ? COST_LMMM.unit[ci] / 40
+		                                                : COST_LRMM.unit[ci] / 40);
 		break;
 	}
 
@@ -583,18 +634,17 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 				vram.cmdWrite(dAddr, COL, t0);
 			} else {
 				uint8_t b = vram.cmdReadWindow.readNP(v9968Addr(srcX, SY));
-				calculator.next(Delta::CMD_24);
 				vram.cmdWrite(dAddr, b, t0);
 			}
-			Delta delta = (code == C_HMMV) ? Delta::CMD_46
-			            : (code == C_HMMM) ? Delta::CMD_60 : Delta::CMD_36;
+			const V9968Cost& cc = (code == C_HMMV) ? COST_HMMV
+			                    : (code == C_HMMM) ? COST_HMMM : COST_YMMM;
+			unsigned delta = cc.unit[ci];
 			++ANX;
 			int nx = int(ADX) + step;
 			int sx = int(ASX) + step;
 			if ((ANX >= nxBytes) || v9968OutX(nx) ||
 			    ((code == C_HMMM) && v9968OutX(sx))) {
-				delta = (code == C_HMMV) ? Delta::CMD_46_58
-				      : (code == C_HMMM) ? Delta::CMD_60_68 : Delta::CMD_36_68;
+				delta = cc.unit[ci] + cc.line[ci];
 				if (nextLine(useSY)) {
 					commandDone(t0);
 					break;
@@ -605,7 +655,10 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 			}
 			calculator.next(delta);
 		}
-		if (CMD) v9968EstimateFinish(code == C_HMMV ? 48 : 88);
+		if (CMD) v9968EstimateFinish(((code == C_HMMV) ? COST_HMMV.unit[ci]
+		                              : (code == C_HMMM) ? COST_HMMM.unit[ci]
+		                                                 : COST_YMMM.unit[ci]) / 40,
+		                             nxBytes);
 		break;
 	}
 
@@ -699,21 +752,20 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 				fontByte = vram.cmdReadWindow.readNP(fontAddr & 0x3FFFF);
 				fontAddr = (fontAddr + 1) & 0x3FFFF;
 				bitIdx = 8;
-				calculator.next(Delta::CMD_24);
+				calculator.next(COST_FONT_BYTE);
 				if (calculator.limitReached()) break;
 			}
 			--bitIdx;
 			uint8_t src = (fontByte & (1 << bitIdx)) ? fgColor : bg;
-			calculator.next(Delta::CMD_24);
 			v9968Pset(ADX, DY, src, t0);
-			Delta delta = Delta::CMD_72;
+			unsigned delta = COST_LFMM.unit[ci];
 
 			int nx = int(ADX) + TX;
 			bool lineOut = v9968OutX(nx);
 			if ((bitIdx == 0) || lineOut) {
 				// end of this line of the character
 				bitIdx = 0;
-				delta = Delta::CMD_72_58;
+				delta = COST_LFMM.unit[ci] + COST_LFMM.line[ci];
 				++linesDone;
 				bool top = (TY < 0) && (DY == 0);
 				if ((linesDone >= nyCount) || top) {
@@ -738,7 +790,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 			}
 			calculator.next(delta);
 		}
-		if (CMD) v9968EstimateFinish(96);
+		if (CMD) v9968EstimateFinish(COST_LFMM.unit[ci] / 40);
 		break;
 	}
 

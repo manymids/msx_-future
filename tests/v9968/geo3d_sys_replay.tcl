@@ -9,7 +9,8 @@
 #   X <addr> <hex> preset a VRAM byte
 #   D <y>          dump 212 lines of 128 bytes from line y
 #   F <n>          frame marker
-# Environment: G3_STIM (input), G3_OUT (output hex file)
+# Environment: G3_STIM (input), G3_OUT (output hex file),
+#   G3_HS=1 sets R#20 HS (high-speed commands, as in tb_system.v)
 source [file join [file dirname [info script]] lib.tcl]
 
 proc vdpw {r v} { out 0x99 $v; out 0x99 [expr {0x80 | $r}] }
@@ -59,5 +60,6 @@ after time 1 {
 	extmode                                   ;# LRMM needs extended mode
 	debug write_block VRAM 0 [string repeat "\0" 0x40000] ;# the RTL bench starts with zeroed VRAM
 	vdpw 0 0x06; vdpw 1 0x40; vdpw 8 0x08; vdpw 9 0x80; vdpw 2 0x1F  ;# SCREEN 5
+	if {[info exists ::env(G3_HS)] && $::env(G3_HS)} { vdpw 20 0x01 }
 	after time 0.05 run
 }

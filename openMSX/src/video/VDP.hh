@@ -776,10 +776,9 @@ public:
 	/** Value of the cmdTiming setting, true means commands have infinite speed.
 	 */
 	[[nodiscard]] bool getBrokenCmdTiming() const {
-		// V9968 R#20 HS: high-speed command mode. The V9968 then runs
-		// commands without the V9938-compatible wait cycles; emulate
-		// that as (nearly) instantaneous execution.
-		return brokenCmdTiming || isHighSpeedCmd();
+		// (V9968 R#20 HS is emulated with measured timings, see
+		// VDPCmdEngineV9968.cc)
+		return brokenCmdTiming;
 	}
 
 	/** Get the earliest access slot that is at least 'delta' cycles in
