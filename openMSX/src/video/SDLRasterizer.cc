@@ -566,7 +566,10 @@ void SDLRasterizer::drawDisplay(
 			//   needed when vdp.isFastBlinkEnabled() is true.
 			//   Idea: can be cheaply calculated incrementally.
 			bool lines256 = (mode.getByte() & 0x14) == 0x14; // G6/G7
-			unsigned pageMaskOdd = (lines256 ? 0x000 : 0x200) |
+			// V9968: A17 of R#2 selects the 128kB half of the
+			// 256kB VRAM (line bit 9 resp. 10).
+			unsigned a17 = vdp.isV9968() ? (lines256 ? 0x200 : 0x400) : 0;
+			unsigned pageMaskOdd = (lines256 ? 0x000 : 0x200) | a17 |
 				vdp.getEvenOddMask(y);
 			unsigned pageMaskEven = vdp.isMultiPageScrolling()
 				? (pageMaskOdd & ~0x100)

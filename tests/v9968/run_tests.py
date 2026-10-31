@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Regression tests for the V9968 emulation in openMSX.
+
+Each t_*.tcl script drives the VDP directly through the 'ioports'
+debuggable while the Z80 runs an idle cartridge (DI; JR $), and prints
+PASS/FAIL lines followed by "FAILS <n>". Some tests also save screenshots
+that are checked here (needs Pillow).
+
+Usage:
+    run_tests.py [--openmsx PATH] [--samples DIR] [--keep DIR]
+
+--openmsx  openMSX binary (default: ../../openMSX/derived/*/bin/openmsx)
+--samples  directory with the V9968 sample ROMs (V9968_samples.zip from
+           https://github.com/hra1129/V9968_Cartridge/tree/main/doc/manual);
+           when given, each sample is started and a screenshot is saved.
+--keep     directory to keep the screenshots in (default: a temp dir)
+
+The machine 'C-BIOS_MSX2++_V9968' must be installed (it is installed
+together with openMSX, from Contrib/cbios). Without a display, the tests
+are run under xvfb-run when that is available.
+"""
+
+import argparse
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MACHINE = 'C-BIOS_MSX2++_V9968'
+
+
+def find_openmsx():
+    cands = glob.glob(os.path.join(HERE, '..', '..', 'openMSX', 'derived', '*', 'bin', 'openmsx'))
+    return os.path.abspath(cands[0]) if cands else 'openmsx'
+
+
+def make_idle_rom(path):
+    rom = bytearray(16384)
+    rom[0:4] = b'AB\x10\x40'                 # cartridge header, INIT = 0x4010
+    rom[0x10:0x13] = bytes([0xF3, 0x18, 0xFE])  # DI; JR $
+    with open(path, 'wb') as f:
+        f.write(rom)
+
+
+def run_openmsx(openmsx, args, shotdir, timeout=300):
+    env = dict(os.environ, SHOTDIR=shotdir)
+    cmd = [openmsx, '-machine', MACHINE] + args
+    if not os.environ.get('DISPLAY') and shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1024x768x24'] + cmd
+    p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
+    return p.stdout + p.stderr
+
+
+def check_images(shotdir):
+    """Checks on the screenshots made by t_sprite.tcl and t_basic.tcl."""
+    try:
+        from PIL import Image
+    except ImportError:
+        print('SKIP image checks (Pillow not installed)')
+        return 0
+    fails = 0
+
+    def img(name):
+        return Image.open(os.path.join(shotdir, name + '.png')).convert('RGB')
+
+    def check(name, ok):
+        nonlocal fails
+        print(('PASS ' if ok else 'FAIL ') + name)
+        fails += 0 if ok else 1
+
+    def sprite_rows(im):
+        bg = im.getpixel((160, 200))
+        return [y for y in range(im.size[1])
+                if any(im.getpixel((x, y)) != bg for x in range(40, 280))]
+
+    def count_blocks(im, y):
+        # sprites are 8 dots wide with 8 dots space in between
+        bg = im.getpixel((160, 200))
+        n, inside = 0, False
+        for x in range(32, 288):
+            on = im.getpixel((x, y)) != bg
+            if on and not inside:
+                n += 1
+            inside = on
+        return n
+
+    # S16: 12 sprites on one line, 8 visible without S16, 12 with S16
+    off, on = img('spr_s16off'), img('spr_s16on')
+    r_off, r_on = sprite_rows(off), sprite_rows(on)
+    check('S16=0: 8 sprites visible on a line',
+          bool(r_off) and count_blocks(off, r_off[0]) == 8)
+    check('S16=1: 12 sprites visible on a line',
+          bool(r_on) and count_blocks(on, r_on[0]) == 12)
+    # SVNS: with R#23=20 the sprites move up 20 lines, unless SVNS=1
+    r_scroll, r_svns = sprite_rows(img('spr_scroll')), sprite_rows(img('spr_svns'))
+    check('R#23 scrolls sprites', bool(r_scroll) and r_on[0] - r_scroll[0] == 20)
+    check('SVNS: sprites not affected by R#23', bool(r_svns) and r_svns[0] == r_on[0])
+    # EPAL palette set: plane 0 uses palette entry 0x31 = pure red
+    ep = img('spr_epal')
+    r_ep = sprite_rows(ep)
+    first = next((ep.getpixel((x, r_ep[0])) for x in range(32, 288)
+                  if ep.getpixel((x, r_ep[0])) != ep.getpixel((160, 200))), None)
+    check('EPAL palette set in sprite mode 2', first == (255, 0, 0))
+    # SPS: plane 1 is displayed on top of plane 0 (rotated priority)
+    tops = {img('spr_sps%d' % i).getpixel((32 + 102, 14 + 101 + 3)) for i in range(2, 6)}
+    normal = img('spr_s16on').getpixel((32 + 2, r_on[0]))  # color of plane 0
+    check('SPS changes the sprite priority', normal not in tops)
+    # EPAL in Graphic 7: border (R#7) and pixels are palette entry 0x80
+    b = img('basic_epal')
+    check('G7 EPAL border color', b.getpixel((5, 5)) == (255, 0, 131))
+    check('G7 EPAL pixels, VRAM page 2 (A17)', b.getpixel((100, 16)) == (255, 0, 131))
+    return fails
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--openmsx', default=find_openmsx())
+    ap.add_argument('--samples')
+    ap.add_argument('--keep')
+    a = ap.parse_args()
+
+    shotdir = a.keep or tempfile.mkdtemp(prefix='v9968test')
+    os.makedirs(shotdir, exist_ok=True)
+    idle = os.path.join(shotdir, 'idle.rom')
+    make_idle_rom(idle)
+
+    total = 0
+    for t in sorted(glob.glob(os.path.join(HERE, 't_*.tcl'))):
+        out = run_openmsx(a.openmsx, ['-cart', idle, '-script', t], shotdir)
+        lines = [l for l in out.splitlines() if l.startswith(('PASS', 'FAIL'))]
+        print('== %s' % os.path.basename(t))
+        for l in lines:
+            print('  ' + l)
+        fails = [l for l in lines if l.startswith('FAILS ')]
+        n = int(fails[-1].split()[1]) if fails else 1
+        if not fails:
+            print('  FAIL: test did not finish')
+            print(out[-2000:])
+        total += n
+
+    print('== screenshot checks')
+    total += check_images(shotdir)
+
+    if a.samples:
+        print('== samples (screenshots in %s)' % shotdir)
+        for rom in sorted(glob.glob(os.path.join(a.samples, '*.rom'))):
+            name = os.path.splitext(os.path.basename(rom))[0]
+            tcl = os.path.join(shotdir, 'sample.tcl')
+            with open(tcl, 'w') as f:
+                f.write('set throttle off\nafter time 5 { set throttle on; '
+                        'after time 1 { screenshot -raw -prefix x %s; exit } }\n'
+                        % os.path.join(shotdir, 'sample_' + name + '.png'))
+            run_openmsx(a.openmsx, ['-cart', rom, '-script', tcl], shotdir)
+            ok = os.path.exists(os.path.join(shotdir, 'sample_' + name + '.png'))
+            print('  %s %s' % ('PASS' if ok else 'FAIL', name))
+            total += 0 if ok else 1
+
+    print('TOTAL FAILURES: %d' % total)
+    return 1 if total else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

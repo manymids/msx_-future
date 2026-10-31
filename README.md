@@ -1,0 +1,135 @@
+# msx_-future — openMSX + V9968 (MSX2++ VDP) エミュレーション
+
+このリポジトリは、Linux 等で動作する MSX エミュレータ [openMSX](https://github.com/openMSX/openMSX)
+に、hra! 氏が提唱する MSX2++ 用 VDP **V9968**
+([hra1129/V9968_Cartridge](https://github.com/hra1129/V9968_Cartridge)) のエミュレーションを
+追加したものです。
+
+- `openMSX/` … openMSX 本体（upstream コミット `1682d556a5e5` を取り込み、V9968 対応を追加）
+- `tests/v9968/` … V9968 機能の自動テスト
+
+仕様の一次資料は V9968_Cartridge リポジトリの
+`doc/manual/V9968_MSX-VIDEO_Technical_data_Book(.pdf/_EN.pdf)`（2026.10 版）です。
+データブックに記載がない、あるいは「TBC」となっている細部は同リポジトリの RTL
+(`fpga/V9968_Cartridge_TangNano20K/src/v9968/*.v`) に合わせています。
+
+## ビルド
+
+```bash
+sudo apt-get install g++ make python3 libsdl2-dev libsdl2-ttf-dev tcl-dev libglew-dev \
+    libgl-dev libpng-dev zlib1g-dev libogg-dev libvorbis-dev libtheora-dev libasound2-dev
+```
+
+```bash
+cd openMSX
+```
+
+```bash
+./configure && make -j$(nproc)
+```
+
+```bash
+sudo make install
+```
+
+`make install` で `/opt/openMSX` にインストールされ、C-BIOS を使った V9968 搭載マシン定義も
+一緒にインストールされます（`Contrib/cbios/`）。
+
+## 実行
+
+V9968 を内蔵した MSX2+ 相当のマシン（C-BIOS 使用、システム ROM 不要）を 2 種類用意しています。
+
+| マシン名 | 内容 |
+|---|---|
+| `C-BIOS_MSX2++_V9968` | 国際版キーボード |
+| `C-BIOS_V9968_JP` | 日本語キーボード（V9968 サンプルの readme が想定しているマシン名） |
+
+```bash
+openmsx -machine C-BIOS_V9968_JP -cart spr3_demo.rom
+```
+
+V9968 のサンプル ROM（`doc/manual/V9968_samples.zip`）は 8 本ともこの環境で動作を確認しています。
+
+実機の MSX のシステム ROM を使う場合は、そのマシン定義 XML の `<VDP>` を次のように書き換えると
+V9968 搭載機になります（ポート #9C の追加、`version` と `vram` の変更）。
+
+```xml
+<VDP id="VDP">
+  <io base="0x98" num="5" type="O"/>
+  <io base="0x98" num="2" type="I"/>
+  <io base="0x9C" num="1" type="I"/>
+  <version>V9968</version>
+  <vram>256</vram>
+</VDP>
+```
+
+## 実装した V9968 の機能
+
+リセット直後は互換モード（R#21 V58=1）で V9958 と同じに振る舞い、
+ポート #9C の bit7=0 で LockExtReg を解除して R#21 の V58 を 0 にすると拡張モードになります。
+
+| 分類 | 内容 | データブック |
+|---|---|---|
+| I/O | Port#4 (#9C)：割り込み要因の読み出し (CI/LI/FI)、1 を書いた要因のクリア、LockExtReg | 2.7, 10.5 |
+| レジスタ | R#20 (S16 CEIE FIL EPAL SP3 ILNS SVNS HS)、R#21 (V58、bit7-1 固定値)、ロック中は書き込み無視 | 3.1 |
+| レジスタ | 互換モードでのテーブルアドレス A17 のマスク、V58=1 書き込み時の A17 クリア、R#25 SPS は拡張モードのみ書き込み可、R#17 は Port#3 から書けない、R#22/24/28-31/59-63 は未実装 | 3 |
+| ステータス | S#1 の ID（互換 00010 / 拡張 00011）、S#2 bit3/2 = 1、S#10-15 = FFh | 4 |
+| VRAM | 256KB (18 bit)、R#14 の A17、アドレスの折り返し（14/17/18 bit）、CPU アクセスは取りこぼさない（実機は WAIT）、G6/G7 のインターリーブ（A17 は対象外） | 2.2, 11 |
+| パレット | 256 エントリ × RGB 各 5 bit、EPAL=1 の 3 バイト書き込み形式と 8 bit オートインクリメント、EPAL=0 の 3→5 bit 展開 | 7 |
+| 画面 | Graphic7 + EPAL（1 バイト = パレット番号、R#7 もパレット番号）、R#2 の A17 によるページ 2/3 表示、FIL（フラットインターレース）、Text1/Multicolor の M3 ドントケア | 5, 7.4 |
+| スプライト | S16（モード 1/2 でも 1 ラインに 16 枚）、SVNS（R#23 の影響を受けない）、SPS（表示優先順位の巡回）、EPAL 時のモード 2 パレットセット | 6.2, 6.4.4, 6.7 |
+| スプライト | **モード 3**：64 枚・1 ライン 16 枚、1 ドット 4bit のパターンシート (PX/PY/PTS)、サイズ SZ、任意倍率 (MGX/MGY、RTL と同じ逆数テーブル方式)、左右/上下反転、半透明 (25/50/75%)、パレットセット、衝突判定、G6/G7 での VRAM フラット配置 | 6.5, 6.6 |
+| コマンド | 座標レジスタ拡張 (SX 12bit / SY 13bit / DY・NY 11bit / NX 11bit)、拡張モードの 256KB 座標系 | 3.5, 8.1 |
+| コマンド | **LRMM**（回転・拡大縮小転送、R#47-50 回転ベクトル、R#51-58 参照ウィンドウ、XHR）、**LFMC**、**LFMM**（R#32-34 フォントアドレス、R#12 背景色）。互換モードでは STOP 扱い | 8.14-8.17 |
+| コマンド | FG4（どの画面モードでも Graphic4 形式で描画）、予約論理演算 = IMP/TIMP、T 系の透明判定はソースのバイト全体 | 8.1 |
+| 割り込み | コマンド終了割り込み (CEIE)、ILNS（R#19 を絶対ライン番号として扱う） | 10 |
+| その他 | HS（高速コマンドモード：コマンドをほぼ瞬時に実行）、セーブステート対応 | 3.1, 11.6 |
+
+### データブックと RTL が異なる箇所の扱い
+
+- **Graphic7 (EPAL=0) のスプライト色**：データブック 7.4.3 は「パレット経由」としていますが、
+  RTL はスプライトモード 1/2 では V9938 と同じ固定 16 色を使います。既存ソフトとの互換性のため
+  **モード 1/2 は RTL（固定色）**、**モード 3 と EPAL=1 はパレット経由**としています。
+- **MGX=0**：データブックの「最大 256 ドット」に従っています（RTL では非表示になります）。
+- **モード 3 のパターンがページ境界をまたぐ場合**：データブックの「同じページの先頭に戻る」に従っています。
+- **LFMC で NX が 8 の倍数でない場合**：データブックの「残りのビットは捨てて次のラインは新しいバイトから」に従っています。
+- パレットの初期値は RTL と同じく、16 色の初期パレットを 256 エントリに繰り返して設定します。
+
+### 未実装
+
+- **Geo3D**（データブック第 9 章、カートリッジ FPGA 内の 3D 描画コプロセッサ。ポート #8D/#8F または #9D/#9F）
+- **System Controller**（I/O #40-#4F、Config ROM の読み書き。`doc/spec/system_controller.md`）
+- 2nd VDP（ベースアドレス #88）としての搭載。openMSX は VDP を 1 台しか表示できないため、
+  内蔵 VDP を V9968 に置き換えたマシンとして実装しています。
+- R#18 の表示位置調整、ハードウェアのタイミングの細部は V9958 の実装をそのまま使っています。
+- ImGui デバッガのスプライトビューアはスプライトモード 3 を表示しません。
+
+## テスト
+
+```bash
+python3 tests/v9968/run_tests.py --samples path/to/V9968_samples
+```
+
+openMSX を Tcl スクリプトで動かし、ポート (#98-#9C) を直接操作してレジスタ・VRAM・割り込み・
+スクリーンショットを検査します（ディスプレイが無い環境では `xvfb-run` を使います）。
+`--samples` を付けるとサンプル ROM 8 本も起動してスクリーンショットを保存します。
+
+## 変更したファイル (openMSX)
+
+| ファイル | 内容 |
+|---|---|
+| `src/video/VDP.cc/.hh` | V9968 バージョン、Port#4、R#20/R#21、ロック、256 エントリパレット、VRAM ポインタ、ILNS、CEIE、セーブステート |
+| `src/video/VDPCmdEngineV9968.cc`（新規） | V9968 用コマンドエンジン（全 16 コマンド） |
+| `src/video/VDPCmdEngine.cc/.hh` | V9968 用エンジンへの切り替え、追加レジスタ |
+| `src/video/SpriteChecker.cc/.hh` | S16/SVNS/SPS/パレットセット、スプライトモード 3 |
+| `src/video/SpriteConverter.hh` | パレットセット、モード 3 の描画（半透明合成） |
+| `src/video/SDLRasterizer.cc/.hh`, `BitmapConverter.cc/.hh` | 15bit パレット、G7 EPAL、A17 ページ、FIL、SP3 時のフラット VRAM 表示 |
+| `src/video/DisplayMode.hh` | SP3 フラグ（スプライトモード 3 / G6・G7 のフラット配置） |
+| `src/video/VDPVRAM.cc/.hh` | 256KB、インターリーブで A17 を保持 |
+| `src/video/Renderer.hh` ほか | 15bit パレット更新の通知 |
+| `Contrib/cbios/C-BIOS_MSX2++_V9968.xml`, `C-BIOS_V9968_JP.xml`（新規） | V9968 搭載マシン |
+
+## ライセンス
+
+openMSX は GPL-2.0 です（`openMSX/doc/GPL.txt`）。V9968 の仕様・RTL は hra! 氏の
+V9968_Cartridge リポジトリのものを参照しています。

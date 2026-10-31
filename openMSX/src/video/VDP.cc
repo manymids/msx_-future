@@ -580,7 +580,13 @@ void VDP::execSetMode(EmuTime time)
 
 DisplayMode VDP::calcDisplayMode() const
 {
-	return {controlRegs[0], controlRegs[1], controlRegs[25], isSpriteMode3()};
+	uint8_t reg0 = controlRegs[0];
+	if (isV9968() && ((reg0 & 0x0C) == 0) && (controlRegs[1] & 0x18)) {
+		// V9968: M3 is a don't-care in Text1 and Multicolor (made an
+		// official specification, "9958 Compatible").
+		reg0 &= ~0x02;
+	}
+	return {reg0, controlRegs[1], controlRegs[25], isSpriteMode3()};
 }
 
 void VDP::execSetBlank(EmuTime time)
@@ -1596,8 +1602,12 @@ uint8_t VDP::readIO(uint16_t port, EmuTime time_)
 	}
 }
 
-uint8_t VDP::peekIO(uint16_t /*port*/, EmuTime /*time*/) const
+uint8_t VDP::peekIO(uint16_t port, EmuTime time) const
 {
+	if (isV9968() && ((port & 0x07) == 4)) {
+		// V9968 port #4 can be read without side effects.
+		return readPort4(time);
+	}
 	// TODO not implemented
 	return 0xFF;
 }
