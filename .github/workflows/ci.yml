@@ -15,6 +15,7 @@ on:
       - 'tests/v9968/**'
       - 'tests/crossos/**'
       - '.github/workflows/ci.yml'
+      - '.gitattributes'
   workflow_dispatch:
 
 # A newer push makes the running build pointless: cancel it (saves minutes).
