@@ -10,6 +10,7 @@ on:
       - 'openMSX/**'
       - 'tests/arcl/**'
       - 'tests/v9968/**'
+      - 'tests/crossos/**'
       - '.github/workflows/windows-msvc.yml'
   workflow_dispatch:
 
@@ -97,6 +98,31 @@ jobs:
       - name: ARCL tests (no GPU)
         timeout-minutes: 20
         run: python ..\tests\arcl\test_arcl.py --no-gpu --openmsx derived\x64-VC-Release\install\openmsx-mcp.exe
+
+      # Phase 4 (no GPU needed): savestates move between OSes, the flash of
+      # the System Controller persists, emulation speed (informational).
+      - name: Load a savestate made on Linux
+        timeout-minutes: 10
+        run: python ..\tests\crossos\xos_state.py load ..\tests\crossos\data\linux --openmsx derived\x64-VC-Release\install\openmsx-mcp.exe
+
+      - name: Make a savestate on Windows (for the Linux side)
+        timeout-minutes: 10
+        run: python ..\tests\crossos\xos_state.py save ..\xos-windows --openmsx derived\x64-VC-Release\install\openmsx-mcp.exe
+
+      - name: System Controller flash survives a restart
+        timeout-minutes: 10
+        run: python ..\tests\crossos\flash_persist.py --openmsx derived\x64-VC-Release\install\openmsx-mcp.exe
+
+      - name: Emulation speed (informational)
+        timeout-minutes: 15
+        continue-on-error: true
+        run: python ..\tests\crossos\speed.py --openmsx derived\x64-VC-Release\install\openmsx-mcp.exe
+
+      - name: Upload the Windows savestate
+        uses: actions/upload-artifact@v4
+        with:
+          name: xos-windows
+          path: xos-windows
 
       - name: Show openMSX messages of the last smoke test
         if: always()
