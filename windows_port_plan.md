@@ -218,4 +218,41 @@ Windows（GitHub Actions、MSVC x64 Release、GPU なし）での結果（実行
 
 Linux では従来どおり全件（スクリーンショット検査を含む）PASS。
 
-まだ確認していないこと：Windows 上での画面表示・音・スクリーンショット（GPU のある Windows 機が必要。フェーズ 4）。
+### フェーズ 4（Windows 上での機能検証）：完了（2026-11-03）
+
+GPU のない CI でも行える検証と、Mesa（llvmpipe、ソフトウェア OpenGL）を使った画面系の検証に分けて行った。
+Mesa は mesa-dist-win 25.1.5 を SHA-256 を固定して取得し、テスト用のコピーにだけ入れる（配布物には入れない）。
+
+| 項目 | 結果 |
+|---|---|
+| V9968 テスト（Mesa、スクリーンショット検査を含む） | 96 PASS、失敗 0、SKIP 0 |
+| ARCL テスト（Mesa、スクリーンショット検査を含む） | 68 PASS、失敗 0、SKIP 0 |
+| Linux で作ったセーブステートを Windows で読み込み | 保存時点と 100 フレーム後の状態（CPU・VDP・メモリ・256KB の VRAM）が一致。実行途中のコマンドを含む |
+| Windows で作ったセーブステートを Linux で読み込み | 同上、一致 |
+| スクリーンショットの OS 間比較（basic_epal、spr_s16on、vdp2_v9968、fil0） | Windows（Mesa）と Linux でピクセル単位まで同一 |
+| ImGui デバッガ（V9968 レジスタ、256 色パレット） | Windows でも Linux と同じ内容で表示（`tests/crossos/imgui_shot.py`） |
+| System Controller のフラッシュの永続化 | 書いた値が openMSX の再起動後に読める |
+| エミュレーション速度（ノースロットル、renderer none） | Windows ランナー：アイドル 166 倍、コマンド実行中 78 倍。Linux コンテナ：114 倍、20 倍（参考値。マシンが違う） |
+
+追加したテスト：`tests/crossos/`（`xos_state.py`、`flash_persist.py`、`speed.py`、`imgui_shot.py`、`log_files.py`）。
+この開発環境からは CI の成果物（Azure Blob）をダウンロードできないため、セーブステートとスクリーンショットは
+ジョブログに base64 で出力して取り出した（`log_files.py`）。
+
+確認できていないこと：音の出力（CI には音声デバイスがない）、実 GPU での表示（Mesa のソフトウェア描画で代用）。
+
+### フェーズ 5（配布物）：完了（2026-11-03）
+
+- zip（`openmsx-v9968-22.0.<番号>-windows-vc-x64-bin.zip`）と MSI（`…-bin.msi`、`…-bin-msi.zip`）、PDB の zip。
+  CI の成果物 `openmsx-v9968-windows-x64-packages`。
+- Catapult は含めない（`packagemsi.py` で Catapult なしの MSI を作れるようにした）。
+- upstream の openMSX とは別製品（UpgradeCode、インストール先 `C:\Program Files\openMSX V9968`、スタートメニュー）。
+- `openmsx-mcp.exe`、`doc\v9968`（README、ARCL 仕様書）、V9968 のマシン定義と拡張を同梱。
+- 版数は `22.0.<CI の実行番号>`（MSI の更新で前の版を置き換える）。
+- CI で確認：zip を展開してそのまま MCP スモークテスト（2 機種）、MSI を無人インストール → スモークテスト →
+  アンインストールしてファイルが残らないこと。WiX が失敗したらビルドを失敗にする（upstream は失敗を無視していた）。
+
+### フェーズ 6（CI）：完了（2026-11-03）
+
+`.github/workflows/ci.yml` に 4 ジョブ：`linux`（ビルド・インストール・全テスト）、`mingw`（Windows 版のクロスビルド）、
+`msvc`（Windows のビルド・全テスト・配布物）、`xos`（Windows のセーブステートを Linux で読み込む）。
+新しい push で古い実行を取り消し、サードパーティライブラリと ccache をキャッシュする。
