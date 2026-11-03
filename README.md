@@ -65,6 +65,24 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 </VDP>
 ```
 
+### Windows
+
+GitHub Actions の Windows ジョブ（`.github/workflows/windows-msvc.yml`）が MSVC でビルドし、配布物を作ります
+（成果物 `openmsx-v9968-windows-x64-packages`）。
+
+| ファイル | 内容 |
+|---|---|
+| `openmsx-v9968-22.0.<番号>-windows-vc-x64-bin.zip` | 展開してそのまま使える版。`openmsx.exe`（GUI）、`openmsx-mcp.exe`（MCP 用コンソール版）、`share`（V9968 マシンと拡張を含む）、`doc\v9968`（この README と ARCL 仕様書） |
+| `…-bin-msi.zip` | MSI インストーラ。`C:\Program Files\openMSX V9968` に入り、スタートメニューは「openMSX V9968」 |
+| `…-pdb.zip` | デバッグ情報 |
+
+- upstream の openMSX とは製品として別扱いです（MSI の UpgradeCode・インストール先・スタートメニューが別）。
+  両方を入れても互いに上書き・アンインストールしません。ユーザーデータ（設定やセーブステート、
+  `Documents\openMSX`）は upstream の openMSX と共有されます。
+- 署名していないため、初回起動時に SmartScreen の警告が出ることがあります。
+- Catapult（upstream の GUI ランチャー）は含みません。
+- MSI の版数は `22.0.<CI の実行番号>` で、新しいものを入れると前の版を置き換えます。
+
 ### カートリッジとして（2 台目の VDP、#88）
 
 V9968 Cartridge を本体 VDP とは別の 2 台目の VDP として、どのマシンにも挿せます。

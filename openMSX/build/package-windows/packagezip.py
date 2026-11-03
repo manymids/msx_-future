@@ -36,6 +36,10 @@ def packageZip(info):
 	addDirectory(zipFile, info.codecPath, 'codec')
 	addFile(zipFile, info.openmsxExePath, basename(info.openmsxExePath))
 	addFile(
+		zipFile, joinpath(info.makeInstallPath, 'bin\\openmsx-mcp.exe'),
+		'openmsx-mcp.exe'
+		)
+	addFile(
 		zipFile, joinpath(info.sourcePath, 'resource\\openmsx.ico'),
 		'share\\icons\\openmsx.ico'
 		)

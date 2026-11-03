@@ -175,6 +175,60 @@ jobs:
         if: always()
         run: type "%TEMP%\arcl_smoke_stderr.txt" 2>nul & type "%TEMP%\openmsx-mcp.log" 2>nul & exit /b 0
 
+      # Phase 5: packages (zip + MSI, without Catapult), and checks that they
+      # work as installed.
+      - name: Package (zip + MSI)
+        shell: pwsh
+        env:
+          V9968_BUILD: ${{ github.run_number }}
+        run: |
+          $wix = Get-ChildItem 'C:\Program Files (x86)\WiX Toolset v3*\bin' -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $wix) {
+            choco install wixtoolset -y --no-progress
+            $wix = Get-ChildItem 'C:\Program Files (x86)\WiX Toolset v3*\bin' -Directory | Select-Object -First 1
+          }
+          $env:PATH = "$($wix.FullName);$env:PATH"
+          $env:PYTHONPATH = (Resolve-Path build).Path
+          python build\package-windows\packagezip.py x64 Release NOCATAPULT
+          if ($LASTEXITCODE) { throw 'zip packaging failed' }
+          python build\package-windows\packagemsi.py x64 Release NOCATAPULT
+          if ($LASTEXITCODE) { throw 'MSI packaging failed' }
+          Get-ChildItem derived\x64-VC-Release\package-windows -File | ForEach-Object { '{0}  {1:N0} bytes' -f $_.Name, $_.Length }
+
+      - name: Check the zip package
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem derived\x64-VC-Release\package-windows\*-bin.zip | Select-Object -First 1
+          Expand-Archive $zip -DestinationPath ..\pkg-zip -Force
+          python ..\tests\arcl\smoke_mcp.py --openmsx ..\pkg-zip\openmsx-mcp.exe --machine C-BIOS_MSX2++_V9968
+          if ($LASTEXITCODE) { throw 'smoke test failed (zip)' }
+          python ..\tests\arcl\smoke_mcp.py --openmsx ..\pkg-zip\openmsx-mcp.exe --machine C-BIOS_V9968_JP
+          if ($LASTEXITCODE) { throw 'smoke test failed (zip, JP machine)' }
+          foreach ($f in 'share\extensions\HRA_V9968.xml', 'share\extensions\geo3d88.xml', 'doc\v9968\README.md', 'doc\v9968\arcl_common_spec.md') {
+            if (-not (Test-Path ..\pkg-zip\$f)) { throw "missing in the zip: $f" }
+          }
+
+      - name: Check the MSI (install, run, uninstall)
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem derived\x64-VC-Release\package-windows\*-bin.msi | Select-Object -First 1).FullName
+          $p = Start-Process msiexec -ArgumentList '/i', "`"$msi`"", '/qn', '/l*v', 'msi-install.log' -Wait -PassThru
+          if ($p.ExitCode) { Get-Content msi-install.log -Tail 40; throw "install failed: $($p.ExitCode)" }
+          $dir = 'C:\Program Files\openMSX V9968'
+          Get-ChildItem $dir | ForEach-Object { $_.Name }
+          python ..\tests\arcl\smoke_mcp.py --openmsx "$dir\openmsx-mcp.exe" --machine C-BIOS_MSX2++_V9968
+          if ($LASTEXITCODE) { throw 'smoke test failed (installed)' }
+          $p = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn' -Wait -PassThru
+          if ($p.ExitCode) { throw "uninstall failed: $($p.ExitCode)" }
+          if (Test-Path "$dir\openmsx.exe") { throw 'files left after uninstall' }
+          'installed, ran and uninstalled cleanly'
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmsx-v9968-windows-x64-packages
+          path: openMSX/derived/x64-VC-Release/package-windows/*.zip
+
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:

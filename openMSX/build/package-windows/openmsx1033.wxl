@@ -3,7 +3,7 @@
 
   <!-- General -->
   <String Id="LANG">1033</String>
-  <String Id="openMSX">openMSX</String>
+  <String Id="openMSX">openMSX V9968</String>
   <String Id="TagLine">The MSX emulator that aims for perfection</String>
   <String Id="Website">http://openmsx.org/</String>
 

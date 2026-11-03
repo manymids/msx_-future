@@ -9,11 +9,17 @@
   <?if $(sys.BUILDARCH)=x86 ?>
     <?define ProductName=!(loc.openMSX) ?>
     <?define ProgramFilesFolderNative=ProgramFilesFolder ?>
-    <?define UpgradeCode=9e38eab5-7a1c-4b43-ae24-c2152a4018f1 ?>
+    <!-- V9968 build: its own UpgradeCodes, so that it never upgrades or
+         replaces an installed upstream openMSX -->
+    <?define UpgradeCode=083cc23a-2900-454d-98d8-39a98853c6fd ?>
   <?else?>
     <?define ProductName=!(loc.openMSX) (64-bit) ?>
     <?define ProgramFilesFolderNative=ProgramFiles64Folder ?>
-    <?define UpgradeCode=c7bd4b4d-1307-4a0d-b3f8-69744c7e5801 ?>
+    <?define UpgradeCode=15a2b850-9c21-4294-a3ac-5c356440bbf2 ?>
+  <?endif?>
+  <!-- -dWithCatapult=no (packagemsi.py, NOCATAPULT) leaves Catapult out -->
+  <?ifndef WithCatapult ?>
+    <?define WithCatapult=yes ?>
   <?endif?>
 
   <!-- To keep things simple, our installer considers each new release
@@ -77,16 +83,16 @@
     <!-- The default installation directory is under [ProgramFilesFolder] or [ProgramFiles64Folder] -->
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="$(var.ProgramFilesFolderNative)">
-        <Directory Id="OPENMSXINSTALLDIR" Name="openMSX">
+        <Directory Id="OPENMSXINSTALLDIR" Name="openMSX V9968">
           <!-- This dummy component has one purpose: to remove the annoying 'run from the network' option on the root feature 
                Apparently features without components have that option enabled. Shrug. -->
-          <Component Id="DummyComponent" Guid="1ce98c66-b014-4d3f-b926-b08f65a7f3f3">
+          <Component Id="DummyComponent" Guid="be30579b-4dec-4a05-89de-59cf02732fe7">
             <CreateFolder />
           </Component>
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder">
-        <Directory Id="openMSXStartMenuDir" Name="openMSX"/>
+        <Directory Id="openMSXStartMenuDir" Name="openMSX V9968"/>
       </Directory>
       <Directory Id="SystemFolder" />
     </Directory>
@@ -162,7 +168,8 @@
 
       <!-- Use a hardcoded guid here to work around what appears to be a WiX bug 
            Otherwise, we get ICE08: Component: CatapultShortcuts has a duplicate GUID: {69F885AD-19F6-5D4D-89DC-E05C05A3D761} -->
-      <Component Id="CatapultShortcuts" Guid="5ad9c567-56a1-4d61-9edc-5504f2ae673e">
+      <?if $(var.WithCatapult) = yes ?>
+      <Component Id="CatapultShortcuts" Guid="91e1c23b-bf2e-4b53-a76b-937e82ff4429">
 
         <!-- Shortcut to catapult.exe -->
         <Shortcut Id="CatapultExeShortcut"
@@ -180,6 +187,7 @@
 
         <RegistryValue Root="HKCU" Key="Software\$(var.ProductName)" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
       </Component>
+      <?endif?>
 
     </DirectoryRef>
     
@@ -237,12 +245,14 @@
                AllowAdvertise="no">
 
         <ComponentGroupRef Id="openMSXExe" />
+        <ComponentGroupRef Id="openMSXMcpExe" />
         <ComponentGroupRef Id="openMSXDoc" />
         <ComponentGroupRef Id="openMSXShare" />
         <ComponentGroupRef Id="openMSXIcon" />
         <ComponentRef Id="openMSXShortcuts" />
       </Feature>
 
+      <?if $(var.WithCatapult) = yes ?>
       <Feature Id="Catapult"
                Title="!(loc.CatapultUI)"
                Description="!(loc.CatapultDescription)"
@@ -257,6 +267,7 @@
         <ComponentGroupRef Id="CatapultReadme" />
         <ComponentRef Id="CatapultShortcuts" />
       </Feature>
+      <?endif?>
 
       <Feature Id="ZMBVCodec"
                Title="!(loc.ZMBVVideoCodec)"

@@ -23,8 +23,13 @@ def _writeFragment(
 				)
 			)
 
+def _run(cmd):
+	print(cmd)
+	if system(cmd) != 0:
+		raise RuntimeError('failed: ' + cmd.split()[0])
+
 def packageMSI(info):
-	assert info.packageCatapult, "MSI packaging is only supported when also packaging Catapult!"
+	# (Catapult is optional: NOCATAPULT leaves its feature out of the MSI)
 	print('Generating install files...')
 	generateInstallFiles(info)
 
@@ -42,6 +47,15 @@ def packageMSI(info):
 	sourcePath = joinpath(info.makeInstallPath, 'bin\\openmsx.exe')
 	_writeFragment(
 		openMSXExeFile, sourcePath, 'openMSXExe', 'OPENMSXINSTALLDIR',
+		None, None, info.win64
+		)
+
+	# openmsx-mcp.exe: the console-subsystem copy for MCP clients (ARCL)
+	openMSXMcpExeFile = joinpath(wixIntermediatePath, 'openmsxmcpexe.wxs')
+	openMSXMcpExeObjFile = joinpath(wixIntermediatePath, 'openmsxmcpexe.wixobj')
+	sourcePath = joinpath(info.makeInstallPath, 'bin\\openmsx-mcp.exe')
+	_writeFragment(
+		openMSXMcpExeFile, sourcePath, 'openMSXMcpExe', 'OPENMSXINSTALLDIR',
 		None, None, info.win64
 		)
 
@@ -86,60 +100,61 @@ def packageMSI(info):
 		'codec', 'zmbv.dll', info.win64
 		)
 
-	# Catapult files
-	catapultBinFile = joinpath(wixIntermediatePath, 'catapultbin.wxs')
-	catapultBinObjFile = joinpath(wixIntermediatePath, 'catapultbin.wixobj')
-	sourcePath = joinpath(info.catapultBuildPath, 'install\\catapult.exe')
-	_writeFragment(
-		catapultBinFile, sourcePath, 'CatapultBin', 'OPENMSXINSTALLDIR',
-		'Catapult\\bin', None, info.win64
-		)
+	if info.packageCatapult:
+		# Catapult files
+		catapultBinFile = joinpath(wixIntermediatePath, 'catapultbin.wxs')
+		catapultBinObjFile = joinpath(wixIntermediatePath, 'catapultbin.wixobj')
+		sourcePath = joinpath(info.catapultBuildPath, 'install\\catapult.exe')
+		_writeFragment(
+			catapultBinFile, sourcePath, 'CatapultBin', 'OPENMSXINSTALLDIR',
+			'Catapult\\bin', None, info.win64
+			)
 
-	catapultDocFile = joinpath(wixIntermediatePath, 'catapultdoc.wxs')
-	catapultDocObjFile = joinpath(wixIntermediatePath, 'catapultdoc.wixobj')
-	sourcePath = joinpath(info.catapultPath, 'doc')
-	_writeFragment(
-		catapultDocFile, sourcePath, 'CatapultDoc', 'OPENMSXINSTALLDIR',
-		'Catapult\\doc', 'release-process.txt', info.win64
-		)
+		catapultDocFile = joinpath(wixIntermediatePath, 'catapultdoc.wxs')
+		catapultDocObjFile = joinpath(wixIntermediatePath, 'catapultdoc.wixobj')
+		sourcePath = joinpath(info.catapultPath, 'doc')
+		_writeFragment(
+			catapultDocFile, sourcePath, 'CatapultDoc', 'OPENMSXINSTALLDIR',
+			'Catapult\\doc', 'release-process.txt', info.win64
+			)
 
-	catapultBitmapsFile = joinpath(wixIntermediatePath, 'catapultbitmaps.wxs')
-	catapultBitmapsObjFile = joinpath(
-		wixIntermediatePath, 'catapultbitmaps.wixobj'
-		)
-	sourcePath = joinpath(info.catapultPath, 'resources\\bitmaps')
-	_writeFragment(
-		catapultBitmapsFile, sourcePath, 'CatapultBitmaps', 'OPENMSXINSTALLDIR',
-		'Catapult\\resources\\bitmaps', 'release-process.txt', info.win64
-		)
+		catapultBitmapsFile = joinpath(wixIntermediatePath, 'catapultbitmaps.wxs')
+		catapultBitmapsObjFile = joinpath(
+			wixIntermediatePath, 'catapultbitmaps.wixobj'
+			)
+		sourcePath = joinpath(info.catapultPath, 'resources\\bitmaps')
+		_writeFragment(
+			catapultBitmapsFile, sourcePath, 'CatapultBitmaps', 'OPENMSXINSTALLDIR',
+			'Catapult\\resources\\bitmaps', 'release-process.txt', info.win64
+			)
 
-	catapultDialogsFile = joinpath(wixIntermediatePath, 'catapultdialogs.wxs')
-	catapultDialogsObjFile = joinpath(
-		wixIntermediatePath, 'catapultdialogs.wixobj'
-		)
-	sourcePath = joinpath(info.catapultBuildPath, 'install\\dialogs')
-	_writeFragment(
-		catapultDialogsFile, sourcePath, 'CatapultDialogs', 'OPENMSXINSTALLDIR',
-		'Catapult\\resources\\dialogs', None, info.win64
-		)
+		catapultDialogsFile = joinpath(wixIntermediatePath, 'catapultdialogs.wxs')
+		catapultDialogsObjFile = joinpath(
+			wixIntermediatePath, 'catapultdialogs.wixobj'
+			)
+		sourcePath = joinpath(info.catapultBuildPath, 'install\\dialogs')
+		_writeFragment(
+			catapultDialogsFile, sourcePath, 'CatapultDialogs', 'OPENMSXINSTALLDIR',
+			'Catapult\\resources\\dialogs', None, info.win64
+			)
 
-	catapultIconsFile = joinpath(wixIntermediatePath, 'catapulticons.wxs')
-	catapultIconsObjFile = joinpath(wixIntermediatePath, 'catapulticons.wixobj')
-	sourcePath = joinpath(info.catapultBuildPath, 'src\\catapult.xpm')
-	_writeFragment(
-		catapultIconsFile, sourcePath, 'CatapultIcons', 'OPENMSXINSTALLDIR',
-		'Catapult\\resources\\icons', None, info.win64
-		)
+		catapultIconsFile = joinpath(wixIntermediatePath, 'catapulticons.wxs')
+		catapultIconsObjFile = joinpath(wixIntermediatePath, 'catapulticons.wixobj')
+		sourcePath = joinpath(info.catapultBuildPath, 'src\\catapult.xpm')
+		_writeFragment(
+			catapultIconsFile, sourcePath, 'CatapultIcons', 'OPENMSXINSTALLDIR',
+			'Catapult\\resources\\icons', None, info.win64
+			)
 
-	catapultReadmeFile = joinpath(wixIntermediatePath, 'catapultreadme.wxs')
-	catapultReadmeObjFile = joinpath(
-		wixIntermediatePath, 'catapultreadme.wixobj'
-		)
-	sourcePath = joinpath(info.catapultPath, 'README')
-	_writeFragment(
-		catapultReadmeFile, sourcePath, 'CatapultReadme', 'OPENMSXINSTALLDIR',
-		'Catapult\\doc', None, info.win64
-		)
+		catapultReadmeFile = joinpath(wixIntermediatePath, 'catapultreadme.wxs')
+		catapultReadmeObjFile = joinpath(
+			wixIntermediatePath, 'catapultreadme.wixobj'
+			)
+		sourcePath = joinpath(info.catapultPath, 'README')
+		_writeFragment(
+			catapultReadmeFile, sourcePath, 'CatapultReadme', 'OPENMSXINSTALLDIR',
+			'Catapult\\doc', None, info.win64
+			)
 
 	# Variables needed inside the WiX scripts:
 	# OPENMSX_VERSION to tell it the product version
@@ -154,29 +169,28 @@ def packageMSI(info):
 	openMSXFile = joinpath(info.packageWindowsPath, 'openmsx.wxs')
 	openMSXObjFile = joinpath(wixIntermediatePath, 'openmsx.wixobj')
 
-	candleCmd = ' '.join((
+	catapultSources = [
+		catapultBinFile, catapultDocFile, catapultBitmapsFile,
+		catapultDialogsFile, catapultIconsFile, catapultReadmeFile,
+		] if info.packageCatapult else []
+	candleCmd = ' '.join([
 		'candle.exe',
 		'-arch %s' % info.cpu,
 		'-o "%s\\\\"' % wixIntermediatePath,
 		'-ext WixUtilExtension',
+		'-dWithCatapult=%s' % ('yes' if info.packageCatapult else 'no'),
 		'"%s"' % openMSXFile,
 		'"%s"' % openMSXExeFile,
+		'"%s"' % openMSXMcpExeFile,
 		'"%s"' % openMSXDocFile,
 		'"%s"' % openMSXShareFile,
 		'"%s"' % openMSXIconFile,
 		'"%s"' % ZMBVCodecFile,
 		'"%s"' % ZMBVFilesFile,
-		'"%s"' % catapultBinFile,
-		'"%s"' % catapultDocFile,
-		'"%s"' % catapultBitmapsFile,
-		'"%s"' % catapultDialogsFile,
-		'"%s"' % catapultIconsFile,
-		'"%s"' % catapultReadmeFile,
-		))
+		] + ['"%s"' % f for f in catapultSources])
 
 	# Run Candle
-	print(candleCmd)
-	system(candleCmd)
+	_run(candleCmd)
 
 	msiFileName = info.packageFileName + '-bin.msi'
 	msiFilePath = joinpath(info.packagePath, msiFileName)
@@ -185,7 +199,11 @@ def packageMSI(info):
 
 	print('Generating ' + msiFilePath)
 
-	lightCmd = ' '.join((
+	catapultObjs = [
+		catapultBinObjFile, catapultDocObjFile, catapultBitmapsObjFile,
+		catapultDialogsObjFile, catapultIconsObjFile, catapultReadmeObjFile,
+		] if info.packageCatapult else []
+	lightCmd = ' '.join([
 		'light.exe',
 		'-o "%s"' % msiFilePath,
 		'-sw1076',
@@ -194,22 +212,16 @@ def packageMSI(info):
 		'-loc "%s"' % joinpath(info.packageWindowsPath, 'openmsx1033.wxl'),
 		'"%s"' % openMSXObjFile,
 		'"%s"' % openMSXExeObjFile,
+		'"%s"' % openMSXMcpExeObjFile,
 		'"%s"' % openMSXDocObjFile,
 		'"%s"' % openMSXShareObjFile,
 		'"%s"' % openMSXIconObjFile,
 		'"%s"' % ZMBVCodecObjFile,
 		'"%s"' % ZMBVFilesObjFile,
-		'"%s"' % catapultBinObjFile,
-		'"%s"' % catapultDocObjFile,
-		'"%s"' % catapultBitmapsObjFile,
-		'"%s"' % catapultDialogsObjFile,
-		'"%s"' % catapultIconsObjFile,
-		'"%s"' % catapultReadmeObjFile,
-		))
+		] + ['"%s"' % f for f in catapultObjs])
 
 	# Run Light
-	print(lightCmd)
-	system(lightCmd)
+	_run(lightCmd)
 
 	# Zip up the MSI
 	zipFileName = info.packageFileName + '-bin-msi.zip'

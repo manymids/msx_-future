@@ -4,9 +4,12 @@ from version import (
 	releaseFlag
 	)
 
-from os import makedirs, remove, rmdir, sep, walk
+from os import environ, makedirs, remove, rmdir, sep, walk
 from os.path import exists, join as joinpath
+from shutil import copyfile
 import sys
+
+import pe_subsystem
 
 def emptyOrCreateDirectory(top):
 	if exists(top):
@@ -27,6 +30,18 @@ def generateInstallFiles(info):
 		info.makeInstallPath + sep, 'bin', 'share', 'doc',
 		info.openmsxExePath, 'mingw32', True, True
 		)
+	# V9968 / ARCL additions: the console-subsystem exe for MCP clients and
+	# the documentation of this tree.
+	pe_subsystem.main(
+		joinpath(info.makeInstallPath, 'bin', 'openmsx.exe'),
+		joinpath(info.makeInstallPath, 'bin', 'openmsx-mcp.exe'), 'console'
+		)
+	docDir = joinpath(info.makeInstallPath, 'doc', 'v9968')
+	makedirs(docDir, exist_ok=True)
+	for name in ('README.md', 'arcl_common_spec.md'):
+		src = joinpath('..', name)  # (the top of this repository)
+		if exists(src):
+			copyfile(src, joinpath(docDir, name))
 
 class PackageInfo(object):
 
@@ -88,7 +103,11 @@ class PackageInfo(object):
 		self.makeInstallPath = joinpath(self.packagePath, 'install')
 
 		self.version = packageVersionNumber
-		if releaseFlag:
+		if environ.get('V9968_BUILD'):
+			# a build number given by the build system (CI run number):
+			# MSI upgrades need increasing versions
+			self.version += '.' + environ['V9968_BUILD']
+		elif releaseFlag:
 			self.version += '.0'
 		else:
 			self.version += '.%d' % extractRevisionNumber()
@@ -98,7 +117,8 @@ class PackageInfo(object):
 		self.compiler = 'vc'
 
 		self.packageFileName = '-'.join((
-			getVersionedPackageName(),
+			'openmsx-v9968-' + self.version
+			if environ.get('V9968_BUILD') else getVersionedPackageName(),
 			self.os,
 			self.compiler,
 			self.cpu
