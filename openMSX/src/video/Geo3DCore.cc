@@ -612,9 +612,9 @@ void Geo3DCore::renderFaces(bool texOn)
 		const Face& f = fmem[fidx];
 		const Proj* pv[4];
 		bool near = false;
-		for (int k = 0; k < 4; ++k) {
-			pv[k] = &pmem[f.i[k]];
-			if (pv[k]->flags & 7) near = true;
+		for (int v = 0; v < 4; ++v) {
+			pv[v] = &pmem[f.i[v]];
+			if (pv[v]->flags & 7) near = true;
 		}
 		// F_ADDR..F_W2, V_A1..V_A5, F_CHK, F_NEXT
 		clk += 10;
