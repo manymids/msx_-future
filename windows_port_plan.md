@@ -167,7 +167,7 @@ Windows では一度もビルド・実行されていない**こと。
 | ビルド | 結果 |
 |---|---|
 | MinGW-w64（Linux 上のクロスビルド、`make staticbindist`） | 成功。`openmsx.exe`（PE32+、x86-64、GUI）を生成。V9968 のマシン定義 2 つと `HRA_V9968` / `geo3d` / `geo3d88` 拡張も同梱される |
-| MSVC（GitHub Actions、`windows-2022`、x64 Release） | 成功（`.github/workflows/windows-msvc.yml`）。実行ファイルは CI の成果物 `openmsx-msvc-x64-release` |
+| MSVC（GitHub Actions、`windows-2022`、x64 Release） | 成功（`.github/workflows/ci.yml`）。実行ファイルは CI の成果物 `openmsx-msvc-x64-release` |
 
 修正したもの：
 - `ArclMcpServer.cc`：MSVC にない POSIX の入出力関数（`dup` / `dup2` / `read` / `write` / `getpid`）を Windows では CRT の関数に置き換え（暫定。フェーズ 2 で Windows 用の入出力層にする）。サイズ変換の警告 2 件。

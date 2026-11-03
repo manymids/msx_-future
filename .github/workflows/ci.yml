@@ -1,7 +1,10 @@
-# Windows (MSVC) build of openMSX + V9968 / Geo3D / ARCL.
-# Follows openMSX's documented Visual C++ build (doc/manual/compile.html):
-# download the third-party sources, build them, then build openMSX (x64 Release).
-name: Windows MSVC build
+# CI of openMSX + V9968 / Geo3D / ARCL on three platforms:
+#  - linux:  native build, 'make install', all tests (Xvfb + Mesa llvmpipe)
+#  - mingw:  Windows build cross-compiled on Linux (MinGW-w64 staticbindist)
+#  - msvc:   Windows build with Visual C++ as in doc/manual/compile.html, all
+#            tests (without and with Mesa), cross-OS checks, zip + MSI
+#  - xos:    the Linux build loads the savestate made by the Windows build
+name: CI (Linux / MinGW / Windows)
 
 on:
   push:
@@ -11,15 +14,151 @@ on:
       - 'tests/arcl/**'
       - 'tests/v9968/**'
       - 'tests/crossos/**'
-      - '.github/workflows/windows-msvc.yml'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
 
 # A newer push makes the running build pointless: cancel it (saves minutes).
 concurrency:
-  group: windows-msvc-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: openMSX
+    env:
+      CXX: ccache g++
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends g++ make python3 python3-pil ccache \
+            libsdl2-dev libsdl2-ttf-dev tcl-dev libglew-dev libgl-dev libpng-dev zlib1g-dev \
+            libfreetype-dev libogg-dev libvorbis-dev libtheora-dev libasound2-dev \
+            xvfb xauth libgl1-mesa-dri
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-linux-${{ github.sha }}
+          restore-keys: ccache-linux-
+
+      - name: Build and install (/opt/openMSX)
+        run: |
+          ./configure
+          make -j$(nproc)
+          sudo --preserve-env=CXX,CCACHE_DIR make install
+          ccache -s | head -5
+
+      - name: V9968 tests
+        timeout-minutes: 30
+        run: python3 ../tests/v9968/run_tests.py --openmsx /opt/openMSX/bin/openmsx --keep ../shots-linux
+
+      - name: ARCL tests
+        timeout-minutes: 20
+        run: python3 ../tests/arcl/test_arcl.py --openmsx /opt/openMSX/bin/openmsx
+
+      - name: MCP smoke test, cross-OS savestate, flash, ImGui
+        timeout-minutes: 20
+        run: |
+          python3 ../tests/arcl/smoke_mcp.py --openmsx /opt/openMSX/bin/openmsx
+          python3 ../tests/crossos/xos_state.py load ../tests/crossos/data/linux --openmsx /opt/openMSX/bin/openmsx
+          python3 ../tests/crossos/flash_persist.py --openmsx /opt/openMSX/bin/openmsx
+          python3 ../tests/crossos/imgui_shot.py ../shots-linux/imgui.png --openmsx /opt/openMSX/bin/openmsx
+          python3 ../tests/crossos/speed.py --openmsx /opt/openMSX/bin/openmsx || true
+
+      - name: Keep the installed build (for the xos job)
+        run: tar -C /opt -czf ../openmsx-linux.tgz openMSX
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmsx-linux-install
+          path: openmsx-linux.tgz
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-linux
+          path: shots-linux
+
+  mingw:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: openMSX
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mingw-w64 make python3 pkg-config file
+
+      # The third-party libraries (downloaded and cross-built by
+      # 'make staticbindist') only change with build/3rdparty*.
+      - name: Cache third-party libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            openMSX/derived/3rdparty
+            openMSX/derived/x86_64-mingw-w64-opt-3rd/3rdparty
+          key: mingw-3rdparty-x64-${{ hashFiles('openMSX/build/3rdparty/**', 'openMSX/build/3rdparty.mk', 'openMSX/build/3rdparty_libraries.py', 'openMSX/build/libraries.py') }}
+
+      # (compilers as environment variables: on the make command line they
+      # would also be used for host tools such as pkg-config)
+      - name: Cross-compile (MinGW-w64, x86_64)
+        env:
+          CC: x86_64-w64-mingw32-gcc-posix
+          CXX: x86_64-w64-mingw32-g++-posix
+        run: make -j$(nproc) staticbindist OPENMSX_TARGET_CPU=x86_64 OPENMSX_TARGET_OS=mingw-w64
+
+      - name: Check the result
+        run: |
+          B=derived/x86_64-mingw-w64-opt-3rd/bindist/install
+          file $B/openmsx.exe
+          python3 build/pe_subsystem.py $B/openmsx.exe $B/openmsx-mcp.exe console
+          file $B/openmsx-mcp.exe | grep -q console
+          ls $B/share/machines | grep V9968
+          ls $B/share/extensions | grep -E 'HRA_V9968|geo3d'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmsx-mingw-x64
+          path: openMSX/derived/x86_64-mingw-w64-opt-3rd/bindist/install
+
+  xos:
+    needs: [linux, msvc]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Libraries the Linux build links against
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends python3 \
+            libsdl2-dev libsdl2-ttf-dev tcl-dev libglew-dev libgl-dev libpng-dev zlib1g-dev \
+            libfreetype-dev libogg-dev libvorbis-dev libtheora-dev libasound2-dev
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: openmsx-linux-install
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: xos-windows
+          path: xos-windows
+
+      - name: Load the Windows savestate on Linux
+        run: |
+          sudo tar -C /opt -xzf openmsx-linux.tgz
+          python3 tests/crossos/xos_state.py load xos-windows --openmsx /opt/openMSX/bin/openmsx
+
   msvc:
     runs-on: windows-2022
     defaults:

@@ -67,7 +67,7 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 
 ### Windows
 
-GitHub Actions の Windows ジョブ（`.github/workflows/windows-msvc.yml`）が MSVC でビルドし、配布物を作ります
+GitHub Actions の Windows ジョブ（`.github/workflows/ci.yml`）が MSVC でビルドし、配布物を作ります
 （成果物 `openmsx-v9968-windows-x64-packages`）。
 
 | ファイル | 内容 |
@@ -250,7 +250,7 @@ openMSX は `openMSX/derived/*/bin/openmsx` のうち最も新しくビルドさ
 OpenGL が使えない環境（GPU の無い CI など）では `--no-gpu` を付けると `renderer none` で動かし、
 スクリーンショットを使う検査だけを SKIP として、それ以外はすべて実行します（`tests/arcl/test_arcl.py` も同じ）。
 Windows でも同じスクリプトがそのまま動きます（`openMSX\derived\*\install\openmsx-mcp.exe` などを自動で探します。
-`--openmsx` で指定も可）。GitHub Actions の Windows ジョブ（`.github/workflows/windows-msvc.yml`）は MSVC でビルドしたあと、
+`--openmsx` で指定も可）。GitHub Actions の Windows ジョブ（`.github/workflows/ci.yml`）は MSVC でビルドしたあと、
 MCP のスモークテスト（`tests/arcl/smoke_mcp.py`、`openmsx-mcp.exe` と GUI 版 `openmsx.exe` の両方）と、
 両テストスイートを `--no-gpu` で実行します。
 
@@ -284,6 +284,17 @@ L2（実行ブレークポイント、メモリ書き込み・I/O 読み出し�
 メモリ・レジスタの読み書き、ロード後のブレークポイント）を検査します。
 コンソールの検査には小さなテスト用カートリッジ（`tests/arcl/shell.asm`、ビルド済み `shell.rom`）を使います。
 `xvfb-run` は stderr を stdout に混ぜて MCP の通信路を壊すため、ディスプレイが無い環境では Xvfb を直接起動します。
+
+### CI（GitHub Actions）
+
+`.github/workflows/ci.yml` が push ごとに 4 つのジョブを実行します。新しい push があると古い実行は取り消します。
+
+| ジョブ | 内容 |
+|---|---|
+| `linux` | Ubuntu でビルドして `/opt/openMSX` にインストールし、全テスト（Xvfb + Mesa、スクリーンショット検査を含む）、MCP スモークテスト、セーブステート・フラッシュ・ImGui の確認 |
+| `mingw` | Linux 上で Windows 版をクロスビルド（MinGW-w64、`make staticbindist`）。サードパーティライブラリはキャッシュ |
+| `msvc` | Windows で MSVC ビルド、全テスト（GPU なし／Mesa あり）、OS 間のセーブステート、zip と MSI の作成とインストール確認 |
+| `xos` | `linux` のビルドで、`msvc` が Windows で作ったセーブステートを読み込んで同じように動くことを確認 |
 
 ### Geo3D と RTL の照合
 
