@@ -15,6 +15,7 @@
 
 #include "CliConnection.hh"
 #include "ArclJson.hh"
+#include "ArclStdio.hh"
 #include "Command.hh"
 #include "EventListener.hh"
 
@@ -181,7 +182,7 @@ private:
 	bool forceIgnoreHits = false; // arcl_run until_break=false
 	std::string stopReason;
 	std::map<std::string, KeyPos> heldKeys; // by ARCL
-	int mcpFd = -1;
+	ArclStdio stdio; // first: takes over stdout before anything is printed
 	bool initialized = false;
 	bool renderAllRequested = false;
 

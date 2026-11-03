@@ -8,6 +8,7 @@ on:
     branches: [claude/sharp-dirac-36sp8i]
     paths:
       - 'openMSX/**'
+      - 'tests/arcl/**'
       - '.github/workflows/windows-msvc.yml'
   workflow_dispatch:
 
@@ -63,6 +64,32 @@ jobs:
 
       - name: Build openMSX
         run: msbuild -m -nologo -v:minimal "-p:Configuration=Release;Platform=x64" build\msvc\openmsx.sln
+
+      # openmsx-mcp.exe: the same program as a console-subsystem exe, for MCP
+      # clients (stdin/stdout always connected).
+      - name: Make openmsx-mcp.exe
+        run: python build\pe_subsystem.py derived\x64-VC-Release\install\openmsx.exe derived\x64-VC-Release\install\openmsx-mcp.exe console
+
+      # openMSX looks for its data in 'share' next to the exe (as installed by
+      # build/install.py: share + the C-BIOS machines).
+      - name: Assemble share
+        run: |
+          xcopy /E /I /Q /Y share derived\x64-VC-Release\install\share
+          xcopy /E /I /Q /Y Contrib\cbios derived\x64-VC-Release\install\share\machines
+
+      - name: MCP smoke test (openmsx-mcp.exe)
+        timeout-minutes: 5
+        run: python ..\tests\arcl\smoke_mcp.py --openmsx derived\x64-VC-Release\install\openmsx-mcp.exe
+
+      # Informational: whether the GUI-subsystem exe also gets the MCP pipes.
+      - name: MCP smoke test (openmsx.exe, GUI subsystem)
+        timeout-minutes: 5
+        continue-on-error: true
+        run: python ..\tests\arcl\smoke_mcp.py --openmsx derived\x64-VC-Release\install\openmsx.exe
+
+      - name: Show openMSX messages of the last smoke test
+        if: always()
+        run: type "%TEMP%\arcl_smoke_stderr.txt" 2>nul & type "%TEMP%\openmsx-mcp.log" 2>nul & exit /b 0
 
       - name: Upload executable
         uses: actions/upload-artifact@v4

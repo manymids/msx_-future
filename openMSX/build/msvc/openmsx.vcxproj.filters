@@ -291,6 +291,9 @@
     <ClCompile Include="$(OpenMSXSrcDir)\events\ArclMcpServer.cc">
       <Filter>events</Filter>
     </ClCompile>
+    <ClCompile Include="$(OpenMSXSrcDir)\events\ArclStdio.cc">
+      <Filter>events</Filter>
+    </ClCompile>
     <ClCompile Include="$(OpenMSXSrcDir)\events\CliConnection.cc">
       <Filter>events</Filter>
     </ClCompile>
@@ -1894,6 +1897,9 @@
       <Filter>events</Filter>
     </None>
     <None Include="$(OpenMSXSrcDir)\events\ArclMcpServer.hh">
+      <Filter>events</Filter>
+    </None>
+    <None Include="$(OpenMSXSrcDir)\events\ArclStdio.hh">
       <Filter>events</Filter>
     </None>
     <None Include="$(OpenMSXSrcDir)\events\CliConnection.hh">

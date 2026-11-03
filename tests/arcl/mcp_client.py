@@ -13,7 +13,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def find_openmsx():
-    cands = glob.glob(os.path.join(HERE, '..', '..', 'openMSX', 'derived', '*', 'bin', 'openmsx'))
+    """The most recently built openMSX: derived/*/bin/openmsx (Linux),
+    derived/*/install/openmsx-mcp.exe or openmsx.exe (Windows MSVC),
+    derived/*/bindist/install/openmsx.exe (MinGW)."""
+    d = os.path.join(HERE, '..', '..', 'openMSX', 'derived', '*')
+    if os.name == 'nt':
+        pats = ['install/openmsx-mcp.exe', 'install/openmsx.exe', 'bindist/install/openmsx.exe']
+    else:
+        pats = ['bin/openmsx']
+    cands = [c for p in pats for c in glob.glob(os.path.join(d, p))]
     return os.path.abspath(max(cands, key=os.path.getmtime)) if cands else 'openmsx'
 
 

@@ -131,6 +131,7 @@ sources = files(
     'events/CliComm.cc',
     'events/ArclJson.cc',
     'events/ArclMcpServer.cc',
+    'events/ArclStdio.cc',
     'events/CliConnection.cc',
     'events/CliServer.cc',
     'events/Event.cc',

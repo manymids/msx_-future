@@ -30,34 +30,6 @@
 #include "Base64.hh"
 #include "unistdp.hh"
 
-#ifdef _WIN32
-// POSIX names used below (MSVC only has the underscored ones). Phase 2 of
-// the Windows port replaces this with a proper Windows stdio layer.
-#include <io.h>
-#include <process.h>
-#ifndef STDIN_FILENO
-#define STDIN_FILENO  0
-#define STDOUT_FILENO 1
-#define STDERR_FILENO 2
-#endif
-namespace {
-	inline int arcl_dup(int fd) { return _dup(fd); }
-	inline int arcl_dup2(int a, int b) { return _dup2(a, b); }
-	inline long long arcl_read(int fd, void* buf, size_t n) { return _read(fd, buf, unsigned(n)); }
-	inline long long arcl_write(int fd, const void* buf, size_t n) { return _write(fd, buf, unsigned(n)); }
-	inline int arcl_close(int fd) { return _close(fd); }
-	inline int arcl_getpid() { return _getpid(); }
-}
-#else
-namespace {
-	inline int arcl_dup(int fd) { return ::dup(fd); }
-	inline int arcl_dup2(int a, int b) { return ::dup2(a, b); }
-	inline long long arcl_read(int fd, void* buf, size_t n) { return ::read(fd, buf, n); }
-	inline long long arcl_write(int fd, const void* buf, size_t n) { return ::write(fd, buf, n); }
-	inline int arcl_close(int fd) { return ::close(fd); }
-	inline int arcl_getpid() { return int(::getpid()); }
-}
-#endif
 
 #include <algorithm>
 #include <array>
@@ -112,11 +84,7 @@ ArclMcpServer::ArclMcpServer(Reactor& reactor_)
 	: CliConnection(reactor_.getGlobalCommandController(), reactor_.getEventDistributor())
 	, reactor(reactor_)
 {
-	// stdout belongs to MCP; everything else openMSX prints goes to stderr
-	fflush(stdout);
-	std::cout.flush();
-	mcpFd = arcl_dup(STDOUT_FILENO);
-	arcl_dup2(STDERR_FILENO, STDOUT_FILENO);
+	// (stdout was taken over by 'stdio', see ArclStdio)
 
 	// layers: "L0,L1", "0,1", "all"
 	const auto& spec = config().layers;
@@ -177,6 +145,8 @@ void ArclMcpServer::shutdown()
 ArclMcpServer::~ArclMcpServer()
 {
 	reactor.getEventDistributor().unregisterEventListener(EventType::QUIT, quitListener);
+	poller.abort();
+	stdio.cancelRead(); // (Windows: a blocking read on a console stdin)
 	end();
 	if (!isShutdown) {
 		// Should not happen (QUIT comes first). The command controller may
@@ -185,7 +155,6 @@ ArclMcpServer::~ArclMcpServer()
 		new (&hitCmd) std::optional<CallbackCmd>();
 		new (&steppedCmd) std::optional<CallbackCmd>();
 	}
-	if (mcpFd >= 0) arcl_close(mcpFd);
 }
 
 void ArclMcpServer::output(std::string_view /*message*/)
@@ -214,14 +183,9 @@ void ArclMcpServer::run()
 	execute("\x01init");
 	std::string pending;
 	while (true) {
-#ifdef _WIN32
-		if (poller.aborted()) break;
-#else
-		if (poller.poll(STDIN_FILENO)) break;
-#endif
 		std::array<char, 4096> buf;
-		auto n = arcl_read(STDIN_FILENO, buf.data(), buf.size());
-		if (n <= 0) break;
+		auto n = stdio.read(poller, buf.data(), buf.size());
+		if (n <= 0) break; // end of input or aborted
 		pending.append(buf.data(), size_t(n));
 		size_t pos;
 		while ((pos = pending.find('\n')) != std::string::npos) {
@@ -236,20 +200,9 @@ void ArclMcpServer::run()
 
 void ArclMcpServer::send(const Json& msg)
 {
-	if (mcpFd < 0) return;
 	std::string s = msg.dump();
 	s += '\n';
-	const char* p = s.data();
-	size_t left = s.size();
-	while (left) {
-		auto w = arcl_write(mcpFd, p, left);
-		if (w < 0) {
-			if (errno == EINTR) continue;
-			return;
-		}
-		p += w;
-		left -= size_t(w);
-	}
+	(void)stdio.write(s);
 }
 
 void ArclMcpServer::sendResult(const Json& id, Json result)
@@ -881,6 +834,7 @@ void ArclMcpServer::toolStatus(Reply reply)
 	lay.push("Control");
 	for (int l : layers) lay.push("L" + std::to_string(l));
 	r["layers"] = lay;
+	r["openmsx_log"] = stdio.logDestination(); // where openMSX's own messages go
 	r["reproducible"] =
 		"Same state (arcl_load_state) + arcl_run / tap with the same inputs at the same "
 		"frames gives the same frames. Not reproducible: inputs while running "
@@ -892,20 +846,46 @@ void ArclMcpServer::toolStatus(Reply reply)
 
 std::string ArclMcpServer::resolvePath(const std::string& path)
 {
+	// The same rules on every OS (so a path that works on Linux also works
+	// on Windows): relative, '/' as separator, no '..', no drive letters /
+	// alternate data streams (':'), no '\', no Windows device names.
 	namespace fs = std::filesystem;
-	fs::path rel(path);
-	if (rel.is_absolute() || path.empty()) {
-		throw ArclError("path must be relative to the MCP root (-mcp-root)");
-	}
-	for (const auto& part : rel) {
-		if (part == "..") throw ArclError("path must not contain '..'");
+	auto bad = [](std::string_view why) -> ArclError {
+		return ArclError("path " + std::string(why) +
+		                 " (give a relative path with '/' under the MCP root, -mcp-root)");
+	};
+	if (path.empty()) throw bad("is empty");
+	if (path.find('\0') != std::string::npos) throw bad("contains NUL");
+	if (path[0] == '/') throw bad("must be relative");
+	if (path.find(':') != std::string::npos) throw bad("must not contain ':'");
+	if (path.find('\\') != std::string::npos) throw bad("must not contain '\\'");
+	size_t start = 0;
+	while (start <= path.size()) {
+		size_t end = path.find('/', start);
+		if (end == std::string::npos) end = path.size();
+		std::string part = path.substr(start, end - start);
+		if (part == "..") throw bad("must not contain '..'");
+		if (!part.empty() && part != "." && (part.back() == ' ' || part.back() == '.')) {
+			throw bad("components must not end in ' ' or '.'");
+		}
+		std::string stem = part.substr(0, part.find('.'));
+		for (auto& c : stem) c = char(toupper(static_cast<unsigned char>(c)));
+		static constexpr std::array<std::string_view, 4> devices = {"CON", "PRN", "AUX", "NUL"};
+		bool device = std::ranges::find(devices, stem) != devices.end() ||
+			(stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) &&
+			 stem[3] >= '0' && stem[3] <= '9');
+		if (device) throw bad("names a Windows device ('" + part + "')");
+		start = end + 1;
 	}
 	fs::path root = config().root.empty() ? fs::current_path() : fs::path(config().root);
-	return (root / rel).string();
+	return (root / fs::path(path)).make_preferred().string();
 }
 
 void ArclMcpServer::toolScreenshot(const Json& args, Reply reply)
 {
+	// arguments first: a bad path is refused whatever the video state
+	std::string savePath;
+	if (args.has("path")) savePath = resolvePath(args["path"].getString());
 	auto* layer = dynamic_cast<VideoLayer*>(reactor.getDisplay().findActiveLayer());
 	if (!layer) throw ArclError("no video output (renderer)");
 	unsigned W, H;
@@ -950,11 +930,11 @@ void ArclMcpServer::toolScreenshot(const Json& args, Reply reply)
 	namespace fs = std::filesystem;
 	std::string file;
 	bool temp = false;
-	if (args.has("path")) {
-		file = resolvePath(args["path"].getString());
+	if (!savePath.empty()) {
+		file = savePath;
 	} else {
 		file = (fs::temp_directory_path() /
-		        ("openmsx-arcl-" + std::to_string(arcl_getpid()) + ".png")).string();
+		        ("openmsx-arcl-" + std::to_string(ArclStdio::processId()) + ".png")).string();
 		temp = true;
 	}
 	PNG::saveRGBA(size_t(ow), rows, file);

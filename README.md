@@ -104,6 +104,21 @@ Claude Code などの MCP クライアントには、例えば次のように登
   "args": ["-mcp", "-mcp-layers", "L0,L1", "-machine", "C-BIOS_V9968_JP"]}}}
 ```
 
+Windows では、MCP 用にはコンソール版の `openmsx-mcp.exe` を使います（中身は `openmsx.exe` と同じで、
+標準入出力が必ずつながるよう PE ヘッダのサブシステムだけを変えたもの。`build/pe_subsystem.py` で作れます）。
+JSON の中では `\` を `\\` と書きます。
+
+```json
+{"mcpServers": {"openmsx": {"command": "C:\\openMSX\\openmsx-mcp.exe",
+  "args": ["-mcp", "-mcp-layers", "L0,L1", "-machine", "C-BIOS_V9968_JP"]}}}
+```
+
+- openMSX 自身のメッセージは stderr に出ます。stderr が無いとき（GUI 版 `openmsx.exe` を標準エラーなしで
+  起動した場合など）は `%TEMP%\openmsx-mcp.log` に書きます（`arcl_status` の `openmsx_log` で場所が分かります）。
+- MCP の出力はバイナリで、改行は `\n` のまま（`\r\n` には変換しません）。
+- `arcl_screenshot` の `path` は OS によらず同じ規則です：`/` 区切りの相対パスのみ。`..`、`:`（ドライブ名・代替データストリーム）、
+  `\`、Windows のデバイス名（`CON`、`NUL`、`COM1` など）、末尾が空白や `.` の名前は拒否します。
+
 | レイヤ | tool |
 |---|---|
 | Control | `arcl_run`（`frames`、L1 有効時は `text_match`）・`arcl_pause`・`arcl_resume`・`arcl_status`（`machine` = `"msx"`）・`arcl_reset`・`arcl_save_state`・`arcl_load_state` |
