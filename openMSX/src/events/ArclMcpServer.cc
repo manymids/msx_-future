@@ -30,6 +30,35 @@
 #include "Base64.hh"
 #include "unistdp.hh"
 
+#ifdef _WIN32
+// POSIX names used below (MSVC only has the underscored ones). Phase 2 of
+// the Windows port replaces this with a proper Windows stdio layer.
+#include <io.h>
+#include <process.h>
+#ifndef STDIN_FILENO
+#define STDIN_FILENO  0
+#define STDOUT_FILENO 1
+#define STDERR_FILENO 2
+#endif
+namespace {
+	inline int arcl_dup(int fd) { return _dup(fd); }
+	inline int arcl_dup2(int a, int b) { return _dup2(a, b); }
+	inline long long arcl_read(int fd, void* buf, size_t n) { return _read(fd, buf, unsigned(n)); }
+	inline long long arcl_write(int fd, const void* buf, size_t n) { return _write(fd, buf, unsigned(n)); }
+	inline int arcl_close(int fd) { return _close(fd); }
+	inline int arcl_getpid() { return _getpid(); }
+}
+#else
+namespace {
+	inline int arcl_dup(int fd) { return ::dup(fd); }
+	inline int arcl_dup2(int a, int b) { return ::dup2(a, b); }
+	inline long long arcl_read(int fd, void* buf, size_t n) { return ::read(fd, buf, n); }
+	inline long long arcl_write(int fd, const void* buf, size_t n) { return ::write(fd, buf, n); }
+	inline int arcl_close(int fd) { return ::close(fd); }
+	inline int arcl_getpid() { return int(::getpid()); }
+}
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -86,8 +115,8 @@ ArclMcpServer::ArclMcpServer(Reactor& reactor_)
 	// stdout belongs to MCP; everything else openMSX prints goes to stderr
 	fflush(stdout);
 	std::cout.flush();
-	mcpFd = dup(STDOUT_FILENO);
-	dup2(STDERR_FILENO, STDOUT_FILENO);
+	mcpFd = arcl_dup(STDOUT_FILENO);
+	arcl_dup2(STDERR_FILENO, STDOUT_FILENO);
 
 	// layers: "L0,L1", "0,1", "all"
 	const auto& spec = config().layers;
@@ -156,7 +185,7 @@ ArclMcpServer::~ArclMcpServer()
 		new (&hitCmd) std::optional<CallbackCmd>();
 		new (&steppedCmd) std::optional<CallbackCmd>();
 	}
-	if (mcpFd >= 0) ::close(mcpFd);
+	if (mcpFd >= 0) arcl_close(mcpFd);
 }
 
 void ArclMcpServer::output(std::string_view /*message*/)
@@ -191,7 +220,7 @@ void ArclMcpServer::run()
 		if (poller.poll(STDIN_FILENO)) break;
 #endif
 		std::array<char, 4096> buf;
-		auto n = read(STDIN_FILENO, buf.data(), buf.size());
+		auto n = arcl_read(STDIN_FILENO, buf.data(), buf.size());
 		if (n <= 0) break;
 		pending.append(buf.data(), size_t(n));
 		size_t pos;
@@ -213,7 +242,7 @@ void ArclMcpServer::send(const Json& msg)
 	const char* p = s.data();
 	size_t left = s.size();
 	while (left) {
-		auto w = ::write(mcpFd, p, left);
+		auto w = arcl_write(mcpFd, p, left);
 		if (w < 0) {
 			if (errno == EINTR) continue;
 			return;
@@ -925,7 +954,7 @@ void ArclMcpServer::toolScreenshot(const Json& args, Reply reply)
 		file = resolvePath(args["path"].getString());
 	} else {
 		file = (fs::temp_directory_path() /
-		        ("openmsx-arcl-" + std::to_string(getpid()) + ".png")).string();
+		        ("openmsx-arcl-" + std::to_string(arcl_getpid()) + ".png")).string();
 		temp = true;
 	}
 	PNG::saveRGBA(size_t(ow), rows, file);
