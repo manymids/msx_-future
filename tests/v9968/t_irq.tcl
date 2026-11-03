@@ -33,7 +33,7 @@ proc step_ilns {} {
 	vreg 19 100; vreg 23 50
 	vreg 20 0x04   ;# ILNS: R#19 is absolute
 	vreg 0 0x16    ;# IE1
-	after frame {
+	after_frame {
 		after time 0.0001 {
 			set ::seen 0
 			ilns_poll 0

@@ -7,7 +7,7 @@ PASS/FAIL lines followed by "FAILS <n>". Some tests also save screenshots
 that are checked here (needs Pillow).
 
 Usage:
-    run_tests.py [--openmsx PATH] [--samples DIR] [--keep DIR]
+    run_tests.py [--openmsx PATH] [--samples DIR] [--keep DIR] [--no-gpu]
 
 --openmsx  openMSX binary (default: the most recently built
            ../../openMSX/derived/*/bin/openmsx)
@@ -15,6 +15,8 @@ Usage:
            https://github.com/hra1129/V9968_Cartridge/tree/main/doc/manual);
            when given, each sample is started and a screenshot is saved.
 --keep     directory to keep the screenshots in (default: a temp dir)
+--no-gpu   run openMSX with 'renderer none' (machines without OpenGL, such as
+           CI runners): everything but the screenshot checks is tested
 
 Tests run on the machine 'C-BIOS_MSX2++_V9968' unless their first line is
 '# openmsx-args: ...' (t_vdp2.tcl: C-BIOS_MSX2+ with the HRA_V9968 and
@@ -36,9 +38,22 @@ MACHINE = 'C-BIOS_MSX2++_V9968'
 
 
 def find_openmsx():
-    cands = glob.glob(os.path.join(HERE, '..', '..', 'openMSX', 'derived', '*', 'bin', 'openmsx'))
-    # the most recently built flavour
+    """The most recently built openMSX: derived/*/bin/openmsx (Linux),
+    derived/*/install/openmsx-mcp.exe or openmsx.exe (Windows MSVC; the
+    console exe first, its stdout/stderr are always connected),
+    derived/*/bindist/install/openmsx.exe (MinGW)."""
+    d = os.path.join(HERE, '..', '..', 'openMSX', 'derived', '*')
+    if os.name == 'nt':
+        pats = ['install/openmsx-mcp.exe', 'install/openmsx.exe', 'bindist/install/openmsx.exe']
+    else:
+        pats = ['bin/openmsx']
+    cands = [c for p in pats for c in glob.glob(os.path.join(d, p))]
     return os.path.abspath(max(cands, key=os.path.getmtime)) if cands else 'openmsx'
+
+
+def tcl_path(path):
+    """A file name inside Tcl source: '/' separators (a '\\' is an escape)."""
+    return path.replace('\\', '/')
 
 
 def make_idle_rom(path):
@@ -59,9 +74,13 @@ def test_args(script):
     return ['-machine', MACHINE]
 
 
+NO_GPU = False  # --no-gpu: 'renderer none', screenshots skipped
+
+
 def run_openmsx(openmsx, args, shotdir, timeout=300, machine_args=None):
     env = dict(os.environ, SHOTDIR=shotdir)
-    cmd = [openmsx] + (machine_args or ['-machine', MACHINE]) + args
+    pre = ['-command', 'set renderer none'] if NO_GPU else []
+    cmd = [openmsx] + pre + (machine_args or ['-machine', MACHINE]) + args
     if not os.environ.get('DISPLAY') and shutil.which('xvfb-run'):
         cmd = ['xvfb-run', '-a', '-s', '-screen 0 1024x768x24'] + cmd
     p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
@@ -140,7 +159,12 @@ def main():
     ap.add_argument('--openmsx', default=find_openmsx())
     ap.add_argument('--samples')
     ap.add_argument('--keep')
+    ap.add_argument('--no-gpu', action='store_true',
+                    help="run with 'renderer none' (no OpenGL, e.g. CI); screenshot checks are skipped")
     a = ap.parse_args()
+    global NO_GPU
+    NO_GPU = a.no_gpu
+    print('openMSX: %s%s' % (a.openmsx, ' (renderer none)' if NO_GPU else ''))
 
     shotdir = a.keep or tempfile.mkdtemp(prefix='v9968test')
     os.makedirs(shotdir, exist_ok=True)
@@ -151,7 +175,7 @@ def main():
     for t in sorted(glob.glob(os.path.join(HERE, 't_*.tcl'))):
         out = run_openmsx(a.openmsx, ['-cart', idle, '-script', t], shotdir,
                           machine_args=test_args(t))
-        lines = [l for l in out.splitlines() if l.startswith(('PASS', 'FAIL'))]
+        lines = [l for l in out.splitlines() if l.startswith(('PASS', 'FAIL', 'SKIP'))]
         print('== %s' % os.path.basename(t))
         for l in lines:
             print('  ' + l)
@@ -163,9 +187,14 @@ def main():
         total += n
 
     print('== screenshot checks')
-    total += check_images(shotdir)
+    if NO_GPU:
+        print('  SKIP (renderer none)')
+    else:
+        total += check_images(shotdir)
 
-    if a.samples:
+    if a.samples and NO_GPU:
+        print('== samples: SKIP (they are checked with screenshots; renderer none)')
+    elif a.samples:
         print('== samples (screenshots in %s)' % shotdir)
         for rom in sorted(glob.glob(os.path.join(a.samples, '*.rom'))):
             name = os.path.splitext(os.path.basename(rom))[0]
@@ -173,7 +202,7 @@ def main():
             with open(tcl, 'w') as f:
                 f.write('set throttle off\nafter time 5 { set throttle on; '
                         'after time 1 { screenshot -raw -prefix x %s; exit } }\n'
-                        % os.path.join(shotdir, 'sample_' + name + '.png'))
+                        % tcl_path(os.path.join(shotdir, 'sample_' + name + '.png')))
             run_openmsx(a.openmsx, ['-cart', rom, '-script', tcl], shotdir)
             ok = os.path.exists(os.path.join(shotdir, 'sample_' + name + '.png'))
             print('  %s %s' % ('PASS' if ok else 'FAIL', name))

@@ -21,7 +21,11 @@ set throttle off
 after time 3 {
 	check "two VDPs: internal VDP regs exist" [expr {[lsearch [debug list] {VDP regs}] >= 0}] 1
 	check "two VDPs: V9968 regs exist" [expr {[lsearch [debug list] {V9968 regs}] >= 0}] 1
-	check "video sources MSX and V9968" [expr {[lindex [openmsx_info setting videosource] 2] eq "MSX V9968"}] 1
+	if {[no_gpu]} {
+		puts stderr "SKIP video sources (renderer none)"
+	} else {
+		check "video sources MSX and V9968" [expr {[lindex [openmsx_info setting videosource] 2] eq "MSX V9968"}] 1
+	}
 	check "#8C: extended registers locked at reset" [expr {[in2_4] & 0x80}] 0x80
 	out2 4 0x00
 	check "#8C: unlocked" [expr {[in2_4] & 0x80}] 0
@@ -61,12 +65,12 @@ proc step2 {} {
 			check "geo3d LINE on the V9968: R#38" [reg2 38] 66
 			check "internal VDP untouched by geo3d" [debug read {VDP regs} 36] $::r36
 			set ::throttle on ;# (frames are skipped while not throttling)
-			set ::videosource V9968
+			if {![no_gpu]} { set ::videosource V9968 }
 			after time 0.3 {
-				screenshot -raw -prefix x $::env(SHOTDIR)/vdp2_v9968.png
-				set ::videosource MSX
+				shot vdp2_v9968
+				if {![no_gpu]} { set ::videosource MSX }
 				after time 0.3 {
-					screenshot -raw -prefix x $::env(SHOTDIR)/vdp2_msx.png
+					shot vdp2_msx
 					puts stderr "FAILS $::fails"
 					exit
 				}

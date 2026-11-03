@@ -45,7 +45,7 @@ proc step2 {} {
 	after time 0.5 {
 		puts stderr "phys20000=[phys 0x20000] phys30000=[phys 0x30000] phys00000=[phys 0] log20000=[debug read VRAM 0x20000]"
 		puts stderr "regs: [lmap r {0 1 2 7 8 9 14 16 20 21 25} {format %d=%02x $r [vdpreg $r]}]"
-		screenshot -raw -prefix x $::env(SHOTDIR)/basic_epal.png
+		shot basic_epal
 		puts stderr "FAILS $::fails"
 		exit
 	}

@@ -31,12 +31,27 @@
 namespace openmsx {
 
 #ifdef _WIN32
+// Is this standard handle redirected to a pipe or a file by the parent?
+static bool isRedirected(DWORD which)
+{
+    HANDLE h = GetStdHandle(which);
+    if (!h || h == INVALID_HANDLE_VALUE) return false;
+    DWORD type = GetFileType(h);
+    return type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK;
+}
+
 // enable console output on Windows
 static void EnableConsoleOutput()
 {
+    // Keep streams the parent redirected (a pipe or a file): replacing them
+    // with the console would close them, e.g. the stdin/stdout pipes of an
+    // MCP client (-mcp) or 'openmsx > log.txt'.
+    bool out = isRedirected(STD_OUTPUT_HANDLE);
+    bool err = isRedirected(STD_ERROR_HANDLE);
+    if (out && err) return;
     if (AttachConsole(ATTACH_PARENT_PROCESS)) {
-        freopen("CONOUT$", "w", stdout);
-        freopen("CONOUT$", "w", stderr);
+        if (!out) freopen("CONOUT$", "w", stdout);
+        if (!err) freopen("CONOUT$", "w", stderr);
     }
 }
 #endif

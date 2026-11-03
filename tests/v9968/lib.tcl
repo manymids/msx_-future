@@ -2,6 +2,27 @@
 # all VDP accesses are done from Tcl through the 'ioports' debuggable.
 
 set ::fails 0
+# Without a GPU (e.g. Windows CI) the tests run with 'renderer none':
+# screenshots are skipped, everything else is checked.
+# (evaluated when used: at load time the renderer is not chosen yet)
+proc no_gpu {} { expr {$::renderer eq "none"} }
+# 'after frame' needs a renderer; without one, wait until the start of the
+# next VDP frame (emulated time)
+proc after_frame {script} {
+	if {[no_gpu]} {
+		set left [expr {[vdp::get_frame_duration] -
+		                [machine_info VDP_cycle_in_frame] / (6.0 * 3579545)}]
+		after time [expr {$left + 1e-6}] $script
+	} else {
+		after frame $script
+	}
+}
+proc shot {name} {
+	if {[no_gpu]} { puts stderr "SKIP screenshot $name (renderer none)"; return }
+	if {[catch {screenshot -raw -prefix x [file join $::env(SHOTDIR) $name.png]} err]} {
+		puts stderr "SKIP screenshot $name ($err)"
+	}
+}
 proc out {port val} { debug write ioports $port [expr {$val & 0xFF}] }
 proc in4 {} { debug read ioports 0x9C }   ;# side-effect free (peekIO)
 proc vreg {r v} { out 0x99 $v; out 0x99 [expr {0x80 | $r}] }

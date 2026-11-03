@@ -4,7 +4,7 @@
 Covers the acceptance list of the spec (9.) plus layers, inputs, macro and
 console. Needs the C-BIOS_MSX2+ machine (installed with openMSX), z80asm for
 the test cartridge (shell.asm, prebuilt as shell.rom) and Xvfb when there is
-no display. Usage: test_arcl.py [--openmsx PATH]
+no display. Usage: test_arcl.py [--openmsx PATH] [--no-gpu]
 """
 import argparse
 import io
@@ -19,6 +19,8 @@ from mcp_client import Client
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROM = os.path.join(HERE, 'shell.rom')
 fails = 0
+NO_GPU = False      # --no-gpu: openMSX runs with 'renderer none'
+savestates = set()  # files to remove at the end (as openMSX reports them)
 
 
 def check(name, ok, detail=''):
@@ -77,14 +79,45 @@ def png_pixels(data):
     return w, h, bpp, rows
 
 
+def screenshot_checks(c):
+    s, e, imgs = c.tool('arcl_screenshot', {'x': 32, 'y': 24, 'w': 64, 'h': 16, 'scale': 4, 'grid': 8})
+    check('screenshot crop+scale size', not e and png_size(imgs[0]) == (256, 64) and
+          s['size'] == {'w': 256, 'h': 64}, s)
+    check('screenshot reports frame size and crop',
+          s['frame_size']['w'] in (320, 640) and s['crop'] == {'x': 32, 'y': 24, 'w': 64, 'h': 16}, s)
+    w, h, bpp, rows = png_pixels(imgs[0])
+    check('grid lines drawn (magenta)', rows[0][0:3] == b'\xff\x00\xff', rows[0][0:6])
+    s, e, imgs = c.tool('arcl_screenshot', {'scale': 16})
+    check('too large screenshot refused with advice', e and 'crop' in s['error'], s)
+    s, e, imgs = c.tool('arcl_screenshot', {'path': 'arcl_test_shot.png', 'inline': False})
+    check('screenshot saved under the root, not inline', not e and not imgs and
+          os.path.exists(s['path']), s)
+    if not e:
+        os.remove(s['path'])
+
+
+
+def skip(name):
+    print('SKIP %s (renderer none)' % name)
+
+
+def client(args, openmsx, err):
+    pre = ['-command', 'set renderer none'] if NO_GPU else []
+    return Client(pre + args, openmsx, err)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--openmsx')
+    ap.add_argument('--no-gpu', action='store_true',
+                    help="run openMSX with 'renderer none' (no OpenGL, e.g. CI): screenshot checks are skipped")
     a = ap.parse_args()
+    global NO_GPU
+    NO_GPU = a.no_gpu
     err = os.path.join(tempfile.gettempdir(), 'arcl_test_stderr.txt')
 
     # --- default layers: Control + L0 only
-    c = Client(['-machine', 'C-BIOS_MSX2+'], a.openmsx, err)
+    c = client(['-machine', 'C-BIOS_MSX2+'], a.openmsx, err)
     names = [t['name'] for t in c.call('tools/list')['tools']]
     check('default layers: Control + L0 tools listed', 'arcl_run' in names and 'arcl_screenshot' in names)
     check('default layers: L1 tools not listed', 'arcl_console_read' not in names)
@@ -101,7 +134,7 @@ def main():
     c.close()
 
     # --- L0 + L1 with the test shell cartridge
-    c = Client(['-machine', 'C-BIOS_MSX2+', '-mcp-layers', 'L0,L1', '-cart', ROM], a.openmsx, err)
+    c = client(['-machine', 'C-BIOS_MSX2+', '-mcp-layers', 'L0,L1', '-cart', ROM], a.openmsx, err)
     # acceptance 2: only arcl_run to reach the prompt (no real-time waits)
     s, e, _ = c.tool('arcl_run', {'frames': 1200, 'text_match': 'Ok'})
     check('arcl_run text_match reaches the prompt', s['stop_reason'] == 'text_match', s)
@@ -113,23 +146,19 @@ def main():
     check('frame unchanged while stopped (Observation)', s['frame'] == f0, s)
 
     # acceptance 6: crop + scale
-    s, e, imgs = c.tool('arcl_screenshot', {'x': 32, 'y': 24, 'w': 64, 'h': 16, 'scale': 4, 'grid': 8})
-    check('screenshot crop+scale size', not e and png_size(imgs[0]) == (256, 64) and
-          s['size'] == {'w': 256, 'h': 64}, s)
-    check('screenshot reports frame size and crop',
-          s['frame_size']['w'] in (320, 640) and s['crop'] == {'x': 32, 'y': 24, 'w': 64, 'h': 16}, s)
-    w, h, bpp, rows = png_pixels(imgs[0])
-    check('grid lines drawn (magenta)', rows[0][0:3] == b'\xff\x00\xff', rows[0][0:6])
-    s, e, imgs = c.tool('arcl_screenshot', {'scale': 16})
-    check('too large screenshot refused with advice', e and 'crop' in s['error'], s)
-    s, e, imgs = c.tool('arcl_screenshot', {'path': 'arcl_test_shot.png', 'inline': False})
-    check('screenshot saved under the root, not inline', not e and not imgs and
-          os.path.exists(s['path']), s)
-    if not e:
-        os.remove(s['path'])
+    if NO_GPU:
+        s, e, imgs = c.tool('arcl_screenshot', {'w': 64, 'h': 16})
+        check('no renderer: arcl_screenshot answers with a clean error', e and 'error' in s, s)
+        for n in ['screenshot crop+scale size', 'screenshot reports frame size and crop',
+                  'grid lines drawn', 'too large screenshot refused', 'screenshot saved under the root']:
+            skip(n)
+    else:
+        screenshot_checks(c)
     s, e, _ = c.tool('arcl_screenshot', {'path': '../x.png'})
-    check('path traversal refused', e, s)
+    check('path traversal refused', e and 'path' in s.get('error', ''), s)
 
+    # L1
+    s, e, _ = c.tool('arcl_console_read')
     # L1
     s, e, _ = c.tool('arcl_console_read')
     check('console_read SCREEN 0 lines', s['lines'][:2] == ['ARCL TEST SHELL', 'Ok'] and s['cursor']['row'] == 2, s)
@@ -169,11 +198,13 @@ def main():
         {'tool': 'arcl_type', 'args': {'text': 'MACRO\n'}},
         {'tool': 'arcl_run', 'args': {'frames': 30}},
         {'tool': 'arcl_console_read'},
-        {'tool': 'arcl_screenshot', 'args': {'w': 64, 'h': 32}},
-    ]})
+    ] + ([] if NO_GPU else [{'tool': 'arcl_screenshot', 'args': {'w': 64, 'h': 32}}])})
     lines = s['steps'][2]['lines'] if not e else []
-    check('macro runs all steps', not e and s['applied'] == 4 and 'ECHO: MACRO' in lines, s)
-    check('macro returns the screenshot image', len(imgs) == 1 and png_size(imgs[0]) == (64, 32))
+    check('macro runs all steps', not e and s['applied'] == (3 if NO_GPU else 4) and 'ECHO: MACRO' in lines, s)
+    if NO_GPU:
+        skip('macro returns the screenshot image')
+    else:
+        check('macro returns the screenshot image', len(imgs) == 1 and png_size(imgs[0]) == (64, 32))
     s, e, _ = c.tool('arcl_input_macro', {'steps': [
         {'tool': 'arcl_run', 'args': {'frames': 1}},
         {'tool': 'arcl_key', 'args': {'key': 'BAD'}},
@@ -193,9 +224,13 @@ def main():
             {'tool': 'arcl_joypad', 'args': {'buttons': 'right', 'frames': 7}},
             {'tool': 'arcl_run', 'args': {'frames': 23}},
         ]})
+        if NO_GPU:  # compare the text screen instead of the picture
+            s2, _, _ = c.tool('arcl_console_read')
+            return s1['frames_used'], s2['frame'], '\n'.join(s2['lines'])
         s2, _, im = c.tool('arcl_screenshot')
-        return s1['frames_used'], s2['frame'], im[0]
+        return s1['frames_used'], s2['frame'], png_pixels(im[0])[3]
     s, e, _ = c.tool('arcl_save_state', {'name': 'arcltest'})
+    savestates.add(s.get('file', ''))
     fsave = s['frame']
     check('save_state', not e, s)
     u1, fr1, img1 = act()
@@ -203,17 +238,20 @@ def main():
     check('load_state restores the frame number', not e and s['frame'] == fsave, s)
     u2, fr2, img2 = act()
     check('same inputs after load: same frames', (u1, fr1) == (u2, fr2), (u1, fr1, u2, fr2))
-    check('same inputs after load: identical picture',
-          png_pixels(img1)[3] == png_pixels(img2)[3])
+    check('same inputs after load: identical %s' % ('text screen' if NO_GPU else 'picture'),
+          img1 == img2)
 
     # acceptance 4: screenshots while running continuously
     s, e, _ = c.tool('arcl_resume')
     check('resume: running', s['state'] == 'running', s)
-    ok = True
-    for _ in range(5):
-        s, e, imgs = c.tool('arcl_screenshot')
-        ok = ok and not e and png_size(imgs[0]) == (s['frame_size']['w'], s['frame_size']['h'])
-    check('screenshots while running', ok)
+    if NO_GPU:
+        skip('screenshots while running')
+    else:
+        ok = True
+        for _ in range(5):
+            s, e, imgs = c.tool('arcl_screenshot')
+            ok = ok and not e and png_size(imgs[0]) == (s['frame_size']['w'], s['frame_size']['h'])
+        check('screenshots while running', ok)
     s, e, _ = c.tool('arcl_pause')
     check('pause: stopped', s['state'] == 'stopped', s)
     s, e, _ = c.tool('arcl_reset')
@@ -222,7 +260,7 @@ def main():
 
     # --- L2 (debug): labels of shell.asm
     DONE, ANSWER, CALL_PUTS = 0x4036, 0x4054, 0x4057
-    c = Client(['-machine', 'C-BIOS_MSX2+', '-mcp-layers', 'all', '-cart', ROM], a.openmsx, err)
+    c = client(['-machine', 'C-BIOS_MSX2+', '-mcp-layers', 'all', '-cart', ROM], a.openmsx, err)
     names = [t['name'] for t in c.call('tools/list')['tools']]
     check('L2 tools listed with -mcp-layers all',
           all(n in names for n in ['arcl_registers', 'arcl_write_registers', 'arcl_read_mem',
@@ -297,6 +335,7 @@ def main():
 
     # breakpoints survive a state load
     s, e, _ = c.tool('arcl_save_state', {'name': 'arcltest'})
+    savestates.add(s.get('file', ''))
     s, e, _ = c.tool('arcl_breakpoint', {'action': 'add', 'address': DONE})
     c.tool('arcl_load_state', {'name': 'arcltest'})
     s, e, _ = c.tool('arcl_type', {'text': 'Q\n'})
@@ -306,9 +345,10 @@ def main():
     check('status has the last break', s['last_break']['pc'] == '4036', s)
     c.close()
 
-    savestate = os.path.expanduser('~/.openMSX/savestates/arcltest.oms')
-    if os.path.exists(savestate):
-        os.remove(savestate)
+    for f in savestates:  # (~/.openMSX/... or Documents\openMSX\... on Windows)
+        for g in (f, os.path.splitext(f)[0] + '.png'):  # + the thumbnail
+            if f and os.path.exists(g):
+                os.remove(g)
     print('FAILS %d' % fails)
     return 1 if fails else 0
 

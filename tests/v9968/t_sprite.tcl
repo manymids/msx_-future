@@ -1,7 +1,6 @@
 source [file join [file dirname [info script]] lib.tcl]
 # SCREEN 5, sprite mode 2, 8x8 sprites
 #   attribute table 0x7600 (R#5=0xEF), color table 0x7400, patterns 0x7800
-proc shot {name} { screenshot -raw -prefix x $::env(SHOTDIR)/$name.png }
 proc vwrite {a bytes} { vaddr $a; foreach b $bytes { out 0x98 $b } }
 
 set throttle off
@@ -59,5 +58,5 @@ proc step_sps {} {
 proc sps_loop {} {
 	shot spr_sps$::n
 	incr ::n
-	if {$::n < 6} { after frame sps_loop } else { puts stderr "FAILS $::fails"; exit }
+	if {$::n < 6} { after_frame sps_loop } else { puts stderr "FAILS $::fails"; exit }
 }

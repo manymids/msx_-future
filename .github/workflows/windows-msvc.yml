@@ -9,6 +9,7 @@ on:
     paths:
       - 'openMSX/**'
       - 'tests/arcl/**'
+      - 'tests/v9968/**'
       - '.github/workflows/windows-msvc.yml'
   workflow_dispatch:
 
@@ -81,11 +82,21 @@ jobs:
         timeout-minutes: 5
         run: python ..\tests\arcl\smoke_mcp.py --openmsx derived\x64-VC-Release\install\openmsx-mcp.exe
 
-      # Informational: whether the GUI-subsystem exe also gets the MCP pipes.
+      # The GUI-subsystem exe must keep the MCP pipes too (main.cc no longer
+      # replaces redirected std handles with the console).
       - name: MCP smoke test (openmsx.exe, GUI subsystem)
         timeout-minutes: 5
-        continue-on-error: true
         run: python ..\tests\arcl\smoke_mcp.py --openmsx derived\x64-VC-Release\install\openmsx.exe
+
+      # The test suites without a GPU (renderer none): screenshot checks are
+      # skipped, everything else runs as on Linux.
+      - name: V9968 tests (no GPU)
+        timeout-minutes: 30
+        run: python ..\tests\v9968\run_tests.py --no-gpu --openmsx derived\x64-VC-Release\install\openmsx-mcp.exe
+
+      - name: ARCL tests (no GPU)
+        timeout-minutes: 20
+        run: python ..\tests\arcl\test_arcl.py --no-gpu --openmsx derived\x64-VC-Release\install\openmsx-mcp.exe
 
       - name: Show openMSX messages of the last smoke test
         if: always()

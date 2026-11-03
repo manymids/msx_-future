@@ -14,9 +14,9 @@ after time 2 {
 		set ::deinterlace off
 		set ::throttle on
 		after time 0.3 {
-			screenshot -raw -prefix x $::env(SHOTDIR)/fil0.png
-			after frame { after frame {
-				screenshot -raw -prefix x $::env(SHOTDIR)/fil1.png
+			shot fil0
+			after_frame { after_frame {
+				shot fil1
 				puts stderr "field-after=[expr {([sreg 2] >> 1) & 1}]"
 				puts stderr "FAILS $::fails"
 				exit
