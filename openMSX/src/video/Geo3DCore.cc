@@ -506,7 +506,7 @@ Clip clipEdge(Pt A, Pt B, int64_t w, int64_t h, Pt& e1, Pt& e2, unsigned& ec)
 	unsigned ca = ocode(A, w, h), cb = ocode(B, w, h);
 	ec = 9;                                  // E_ADDR..E_CLASS, E_NEXT
 	if (ca & cb) return Clip::CULL;
-	Pt p;
+	Pt p = A; // (always set below; initialised for MSVC C4701)
 	if (ca == 0) {
 		p = A;
 	} else if (cb == 0) {

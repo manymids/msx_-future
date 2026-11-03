@@ -2084,7 +2084,7 @@ void ArclMcpServer::toolDisasm(const Json& args, Reply reply)
 		std::string text(l.getListIndex(interp, 0).getString());
 		while (!text.empty() && text.back() == ' ') text.pop_back();
 		std::string bytes;
-		unsigned n = l.getListLength(interp) - 1;
+		unsigned n = unsigned(l.getListLength(interp)) - 1;
 		for (unsigned j = 1; j <= n; ++j) {
 			if (j > 1) bytes += ' ';
 			bytes += std::string(l.getListIndex(interp, j).getString());
@@ -2137,7 +2137,7 @@ void ArclMcpServer::stepOnce(bool over, int maxFrames, std::function<void(const 
 	auto& interp = reactor.getInterpreter();
 	auto l = tclObj("debug disasm " + std::to_string(pc));
 	std::string text(l.getListIndex(interp, 0).getString());
-	unsigned len = l.getListLength(interp) - 1;
+	unsigned len = unsigned(l.getListLength(interp)) - 1;
 	bool callLike = false;
 	for (const char* p : {"call", "rst", "ldir", "cpir", "inir", "otir", "lddr", "cpdr",
 	                      "indr", "otdr", "halt"}) {

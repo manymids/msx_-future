@@ -159,3 +159,29 @@ Windows では一度もビルド・実行されていない**こと。
 - RTL 照合スクリプトの Windows ネイティブ対応（WSL2 で実行する前提）
 - ARCL の未実装部分（`arcl_snapshot`、`arcl_audio_record`、L3、rewind/speed、`msx_*` 固有 tool）。
   これらは Linux・Windows 共通の機能追加として別に扱う
+
+## 10. 進捗
+
+### フェーズ 1（ビルドを通す）：完了（2026-11-03）
+
+| ビルド | 結果 |
+|---|---|
+| MinGW-w64（Linux 上のクロスビルド、`make staticbindist`） | 成功。`openmsx.exe`（PE32+、x86-64、GUI）を生成。V9968 のマシン定義 2 つと `HRA_V9968` / `geo3d` / `geo3d88` 拡張も同梱される |
+| MSVC（GitHub Actions、`windows-2022`、x64 Release） | 成功（`.github/workflows/windows-msvc.yml`）。実行ファイルは CI の成果物 `openmsx-msvc-x64-release` |
+
+修正したもの：
+- `ArclMcpServer.cc`：MSVC にない POSIX の入出力関数（`dup` / `dup2` / `read` / `write` / `getpid`）を Windows では CRT の関数に置き換え（暫定。フェーズ 2 で Windows 用の入出力層にする）。サイズ変換の警告 2 件。
+- `ImGuiVdpRegs.cc`：`条件 ? tmpStrCat(...) : TemporaryString(...)` が MSVC ではコンパイルエラー（`TemporaryString` はムーブ不可）。それぞれ直接 return する形に変更。
+- `Geo3DCore.cc`：変数の隠蔽（GCC の `-Wshadow`）と未初期化の誤検知（MSVC の C4701）。動作は変わらないことを参照モデルのログ 4 セットで確認。
+- 本プロジェクトで追加・変更したコードに残る警告：なし（upstream 由来の警告はそのまま）。
+
+CI について：
+- 新しい push で古い実行を取り消す（Actions の時間の節約）。
+- サードパーティライブラリは、ビルド直後にキャッシュへ保存する（openMSX のビルドが失敗しても作り直さない）。
+
+この開発環境（Linux コンテナ）での MinGW ビルドの注意：
+- ネットワークの制限で一部のダウンロード元（libsdl.org、xiph.org、zlib.net、pkg-config.freedesktop.org）に接続できない。GitHub のリリースや Ubuntu のアーカイブから同じファイルを取得し、openMSX が持つ SHA-256 と一致することを確かめて使った。
+- libtheora 1.2.0 だけはどこからも取得できなかったため、このローカルの確認ビルドでは Laserdisc を外した（`build/configurations.py` を一時的に変更し、コミットはしていない）。MSVC の CI は Laserdisc を含めて全部ビルドしている。
+- コンパイラは環境変数で渡す（`CC=x86_64-w64-mingw32-gcc-posix CXX=x86_64-w64-mingw32-g++-posix make staticbindist OPENMSX_TARGET_CPU=x86_64 OPENMSX_TARGET_OS=mingw-w64`）。make の引数で渡すと、ホスト用にビルドすべき pkg-config までクロスコンパイルされて失敗する。
+
+まだ確認していないこと：Windows 上での実行（フェーズ 4 で行う）。
