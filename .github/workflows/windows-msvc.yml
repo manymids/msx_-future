@@ -1,0 +1,55 @@
+# Windows (MSVC) build of openMSX + V9968 / Geo3D / ARCL.
+# Follows openMSX's documented Visual C++ build (doc/manual/compile.html):
+# download the third-party sources, build them, then build openMSX (x64 Release).
+name: Windows MSVC build
+
+on:
+  push:
+    branches: [claude/sharp-dirac-36sp8i]
+    paths:
+      - 'openMSX/**'
+      - '.github/workflows/windows-msvc.yml'
+  workflow_dispatch:
+
+jobs:
+  msvc:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: cmd
+        working-directory: openMSX
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: microsoft/setup-msbuild@v2
+
+      # The third-party libraries only change with build/3rdparty*; cache them.
+      - name: Cache third-party libraries
+        id: cache3rd
+        uses: actions/cache@v4
+        with:
+          path: |
+            openMSX/derived/3rdparty
+            openMSX/derived/x64-VC-Release/3rdParty
+          key: msvc-3rdparty-x64-${{ hashFiles('openMSX/build/3rdparty/**', 'openMSX/build/3rdparty_libraries.py', 'openMSX/build/libraries.py') }}
+
+      - name: Download third-party sources
+        if: steps.cache3rd.outputs.cache-hit != 'true'
+        run: python build\thirdparty_download.py windows
+
+      - name: Build third-party libraries
+        if: steps.cache3rd.outputs.cache-hit != 'true'
+        run: msbuild -m -nologo -v:minimal "-p:Configuration=Release;Platform=x64" build\3rdparty\3rdparty.sln
+
+      - name: Build openMSX
+        run: msbuild -m -nologo -v:minimal "-p:Configuration=Release;Platform=x64" build\msvc\openmsx.sln
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmsx-msvc-x64-release
+          path: openMSX/derived/x64-VC-Release/install
