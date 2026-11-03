@@ -165,6 +165,12 @@ jobs:
           name: shots-windows
           path: shots-windows
 
+      # The Windows savestate and some screenshots also go into the log
+      # (base64), for checking them where artifacts cannot be downloaded.
+      - name: Files in the log (tests/crossos/log_files.py)
+        if: always()
+        run: python ..\tests\crossos\log_files.py dump ..\xos-windows\state.oms ..\xos-windows\fingerprint.txt ..\shots-windows\imgui.png ..\shots-windows\basic_epal.png ..\shots-windows\spr_s16on.png ..\shots-windows\vdp2_v9968.png ..\shots-windows\fil0.png
+
       - name: Show openMSX messages of the last smoke test
         if: always()
         run: type "%TEMP%\arcl_smoke_stderr.txt" 2>nul & type "%TEMP%\openmsx-mcp.log" 2>nul & exit /b 0
