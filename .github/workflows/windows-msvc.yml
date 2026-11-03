@@ -124,6 +124,47 @@ jobs:
           name: xos-windows
           path: xos-windows
 
+      # With OpenGL: Mesa's software renderer (llvmpipe), only in a separate
+      # copy of the build used for these tests (not in the uploaded build).
+      - name: Mesa llvmpipe (software OpenGL) for the tests
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/pal1000/mesa-dist-win/releases/download/25.1.5/mesa3d-25.1.5-release-msvc.7z'
+          Invoke-WebRequest $url -OutFile mesa.7z
+          $sha = (Get-FileHash mesa.7z -Algorithm SHA256).Hash
+          if ($sha -ne '607EEE32B60396B8ED75494D0635034F270A0D42C66D52C1D9CE46C33296B894') { throw "Mesa archive checksum mismatch: $sha" }
+          New-Item -ItemType Directory -Force ..\gpu-test | Out-Null
+          Copy-Item -Recurse -Force derived\x64-VC-Release\install\* ..\gpu-test\
+          7z e mesa.7z "-o..\gpu-test" "x64\*.dll" -y | Out-Null
+          Get-ChildItem ..\gpu-test\*.dll | ForEach-Object { $_.Name }
+          Remove-Item mesa.7z
+          python -m pip install --quiet pillow
+
+      - name: V9968 tests with OpenGL (Mesa), screenshots included
+        timeout-minutes: 30
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: python ..\tests\v9968\run_tests.py --openmsx ..\gpu-test\openmsx-mcp.exe --keep ..\shots-windows
+
+      - name: ARCL tests with OpenGL (Mesa), screenshots included
+        timeout-minutes: 20
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: python ..\tests\arcl\test_arcl.py --openmsx ..\gpu-test\openmsx-mcp.exe
+
+      - name: ImGui debugger screenshot (Mesa)
+        timeout-minutes: 10
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: python ..\tests\crossos\imgui_shot.py ..\shots-windows\imgui.png --openmsx ..\gpu-test\openmsx.exe
+
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots-windows
+          path: shots-windows
+
       - name: Show openMSX messages of the last smoke test
         if: always()
         run: type "%TEMP%\arcl_smoke_stderr.txt" 2>nul & type "%TEMP%\openmsx-mcp.log" 2>nul & exit /b 0
