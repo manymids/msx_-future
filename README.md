@@ -65,24 +65,6 @@ V9968 搭載機になります（ポート #9C の追加、`version` と `vram` 
 </VDP>
 ```
 
-### Windows
-
-GitHub Actions の Windows ジョブ（`.github/workflows/ci.yml`）が MSVC でビルドし、配布物を作ります
-（成果物 `openmsx-v9968-windows-x64-packages`）。
-
-| ファイル | 内容 |
-|---|---|
-| `openmsx-v9968-22.0.<番号>-windows-vc-x64-bin.zip` | 展開してそのまま使える版。`openmsx.exe`（GUI）、`openmsx-mcp.exe`（MCP 用コンソール版）、`share`（V9968 マシンと拡張を含む）、`doc\v9968`（この README と ARCL 仕様書） |
-| `…-bin-msi.zip` | MSI インストーラ。`C:\Program Files\openMSX V9968` に入り、スタートメニューは「openMSX V9968」 |
-| `…-pdb.zip` | デバッグ情報 |
-
-- upstream の openMSX とは製品として別扱いです（MSI の UpgradeCode・インストール先・スタートメニューが別）。
-  両方を入れても互いに上書き・アンインストールしません。ユーザーデータ（設定やセーブステート、
-  `Documents\openMSX`）は upstream の openMSX と共有されます。
-- 署名していないため、初回起動時に SmartScreen の警告が出ることがあります。
-- Catapult（upstream の GUI ランチャー）は含みません。
-- MSI の版数は `22.0.<CI の実行番号>` で、新しいものを入れると前の版を置き換えます。
-
 ### カートリッジとして（2 台目の VDP、#88）
 
 V9968 Cartridge を本体 VDP とは別の 2 台目の VDP として、どのマシンにも挿せます。
@@ -98,6 +80,203 @@ V9968 の画面は別のビデオソースです。`set videosource V9968` で�
 デバッガ（ImGui）の VDP レジスタ・パレット・ビットマップ・スプライトの各ウィンドウには VDP の選択欄が出ます。
 Tcl のデバッガブルは `V9968 regs`、`V9968 VRAM`、`physical V9968 VRAM` などの名前になります。
 本体 VDP の割り込みとカートリッジの割り込みは同じ /INT 線につながります。
+
+## Windows 版
+
+Linux 版と同じソースから作る Windows 版（x64）です。V9968、Geo3D、System Controller、2 台目の VDP、
+ImGui デバッガ、ARCL の MCP サーバまで Linux 版と同じ機能が使えます。
+同じテストが Windows でも通ること、セーブステートが Linux と Windows の間で互換であることを CI で確かめています。
+移植の経緯と検証結果は [windows_port_plan.md](windows_port_plan.md) にあります。
+
+### 入手
+
+GitHub Actions の CI（`.github/workflows/ci.yml`）の `msvc` ジョブが、push のたびに配布物を作ります。
+リポジトリの Actions タブで成功した「CI (Linux / MinGW / Windows)」の実行を開き、Artifacts から
+`openmsx-v9968-windows-x64-packages` をダウンロードしてください（GitHub の既定では 90 日で消えます）。
+
+| ファイル | 内容 |
+|---|---|
+| `openmsx-v9968-22.0.<番号>-windows-vc-x64-bin.zip` | 展開してそのまま使える版 |
+| `…-bin-msi.zip` | MSI インストーラ |
+| `…-pdb.zip` | デバッグ情報（クラッシュの解析用。通常は不要） |
+
+`<番号>` は CI の実行番号で、大きいほど新しい版です。
+
+### インストール
+
+- **zip 版**：好きな場所（例：`C:\openMSX-V9968`）に展開します。インストール作業もレジストリへの書き込みもありません。
+- **MSI 版**：`…-bin.msi` を実行すると `C:\Program Files\openMSX V9968` に入り、スタートメニューに「openMSX V9968」ができます。
+  新しい版の MSI を入れると前の版を置き換えます。アンインストールは「設定 → アプリ」から行います。
+
+どちらにも次のものが入っています。
+
+| ファイル・フォルダ | 内容 |
+|---|---|
+| `openmsx.exe` | 通常の openMSX（ウィンドウアプリ） |
+| `openmsx-mcp.exe` | MCP クライアントから起動する用のコンソール版（中身は同じ） |
+| `share\machines` | V9968 搭載マシン 2 種（`C-BIOS_MSX2++_V9968`、`C-BIOS_V9968_JP`）を含む C-BIOS のマシン |
+| `share\extensions` | `HRA_V9968`（2 台目の VDP）、`geo3d`、`geo3d88` を含む拡張 |
+| `doc\v9968` | この README と ARCL 仕様書 |
+
+注意：
+
+- **署名していません。** 初回起動時に SmartScreen の「Windows によって PC が保護されました」が出たら、
+  「詳細情報」→「実行」で起動できます。ウイルス対策ソフトが警告することもあります。
+- **upstream の openMSX とは別の製品として入ります。** インストール先・スタートメニュー・MSI の製品コードが別なので、
+  両方入れても互いに上書き・アンインストールしません。ただし**ユーザーデータは共有**します
+  （`Documents\openMSX`：設定 `share\settings.xml`、セーブステート `savestates`、System Controller の
+  フラッシュなどの永続データ `persistent`）。upstream の openMSX で設定を変えるとこちらにも反映されます。
+- Catapult（upstream の GUI ランチャー）は含みません。マシンや拡張はコマンドラインか、openMSX の画面上のメニュー
+  （ImGui）で選びます。
+
+### 実行
+
+スタートメニューの「openMSX V9968」、またはコマンドプロンプトから起動します。オプションは Linux 版と同じです。
+
+```bat
+cd "C:\Program Files\openMSX V9968"
+openmsx -machine C-BIOS_V9968_JP -cart spr3_demo.rom
+openmsx -machine C-BIOS_MSX2+ -ext HRA_V9968 -ext geo3d88 -cart game.rom
+```
+
+- 既定のマシンを V9968 機にしたいときは、openMSX のコンソール（F10）で `set default_machine C-BIOS_V9968_JP` とします。
+- `openmsx.exe` はウィンドウアプリですが、コマンドプロンプトから起動するとメッセージはそのコンソールに出ます。
+  `openmsx ... > log.txt 2>&1` のようにリダイレクトしたときはファイルに入ります（upstream の openMSX ではリダイレクトした
+  出力が失われていたのを直しています）。
+
+### MCP クライアントへの登録
+
+MCP には `openmsx-mcp.exe` を使います（PE ヘッダのサブシステムだけを「コンソール」に変えた `openmsx.exe` のコピーで、
+標準入出力が必ずつながります。GUI 版の `openmsx.exe` でも動きますが、こちらを推奨します）。
+オプションの意味は [AI 向けインタフェース](#ai-向けインタフェースarcl--mcp) を見てください。
+
+Claude Code（Windows 版）：
+
+```bat
+claude mcp add openmsx -- "C:\Program Files\openMSX V9968\openmsx-mcp.exe" -mcp -mcp-layers L0,L1 -machine C-BIOS_V9968_JP -mcp-root "%USERPROFILE%\Pictures\openmsx"
+```
+
+Claude Desktop などの JSON 設定（Claude Desktop は `%APPDATA%\Claude\claude_desktop_config.json`）。JSON の中では `\` を `\\` と書きます。
+
+```json
+{"mcpServers": {"openmsx": {"command": "C:\\Program Files\\openMSX V9968\\openmsx-mcp.exe",
+  "args": ["-mcp", "-mcp-layers", "L0,L1", "-machine", "C-BIOS_V9968_JP",
+           "-mcp-root", "C:\\Users\\<ユーザー名>\\Pictures\\openmsx"]}}}
+```
+
+- `arcl_screenshot` の `path` で保存する場所は `-mcp-root` で決めます。指定しないと MCP クライアントが openMSX を起動した
+  ときのカレントディレクトリ（クライアントによっては書き込めない場所）になるので、指定しておくのが安全です。
+- openMSX 自身のメッセージは stderr に出ます。stderr が無いときは `%TEMP%\openmsx-mcp.log` に書きます
+  （場所は `arcl_status` の `openmsx_log` で分かります）。うまく動かないときはまずこれを見てください。
+- MCP クライアントを終了すると openMSX も終了します。
+- `arcl_save_state` のセーブステートは `Documents\openMSX\savestates` に入ります。Linux で作ったものもそのまま読めます。
+
+### 自分でビルドする（MSVC）
+
+Visual Studio 2022（「C++ によるデスクトップ開発」ワークロード）、Python 3、Git が必要です。
+「Developer Command Prompt for VS 2022」で、このリポジトリの `openMSX` フォルダに移って次を実行します。
+
+```bat
+python build\thirdparty_download.py windows
+msbuild -m "-p:Configuration=Release;Platform=x64" build\3rdparty\3rdparty.sln
+msbuild -m "-p:Configuration=Release;Platform=x64" build\msvc\openmsx.sln
+```
+
+1 行目はサードパーティライブラリ（SDL2、GLEW、Tcl、FreeType など）のソースの取得、2 行目はそのビルドで、
+最初の 1 回だけ必要です。実行ファイルは `derived\x64-VC-Release\install\openmsx.exe` にできます。
+続けて、MCP 用の exe とデータフォルダを用意します。
+
+```bat
+python build\pe_subsystem.py derived\x64-VC-Release\install\openmsx.exe derived\x64-VC-Release\install\openmsx-mcp.exe console
+xcopy /E /I /Q /Y share derived\x64-VC-Release\install\share
+xcopy /E /I /Q /Y Contrib\cbios derived\x64-VC-Release\install\share\machines
+```
+
+配布物（zip と MSI）を作るには [WiX Toolset v3](https://github.com/wixtoolset/wix3/releases) の `bin` を PATH に入れて次を実行します。
+`derived\x64-VC-Release\package-windows` にできます。`V9968_BUILD` は版数の最後の数字です（MSI で上書きインストールするときは前より大きくします）。
+
+```bat
+set PYTHONPATH=build
+set V9968_BUILD=1
+python build\package-windows\packagezip.py x64 Release NOCATAPULT
+python build\package-windows\packagemsi.py x64 Release NOCATAPULT
+```
+
+Linux 上で Windows 版をクロスビルドすることもできます（MinGW-w64。CI の `mingw` ジョブと同じ）。
+コンパイラは make の引数ではなく環境変数で渡します（引数で渡すと、ホスト用にビルドすべき pkg-config までクロスコンパイルされて失敗します）。
+
+```bash
+sudo apt-get install mingw-w64 make python3 pkg-config
+```
+
+```bash
+cd openMSX
+```
+
+```bash
+CC=x86_64-w64-mingw32-gcc-posix CXX=x86_64-w64-mingw32-g++-posix make -j$(nproc) staticbindist OPENMSX_TARGET_CPU=x86_64 OPENMSX_TARGET_OS=mingw-w64
+```
+
+`derived/x86_64-mingw-w64-opt-3rd/bindist/install/` に `openmsx.exe` と `share` ができます。
+
+### Windows でテストする
+
+テストは Linux と同じスクリプトです。Python 3 と Pillow（`pip install pillow`）を入れ、リポジトリの直下で実行します。
+openMSX は `openMSX\derived\*\install\openmsx-mcp.exe` などを自動で探します（`--openmsx` で指定も可）。
+
+```bat
+python tests\v9968\run_tests.py
+python tests\arcl\test_arcl.py
+python tests\arcl\smoke_mcp.py --openmsx openMSX\derived\x64-VC-Release\install\openmsx-mcp.exe
+```
+
+OpenGL が使えない環境（リモートデスクトップの一部、GPU の無い仮想マシンや CI）では `--no-gpu` を付けます。
+スクリーンショットを使う検査だけを SKIP し、それ以外はすべて実行します。
+
+`tests\crossos\` には OS 間の確認用のスクリプトがあります。
+
+| スクリプト | 内容 |
+|---|---|
+| `xos_state.py save DIR` / `load DIR` | セーブステートを作る／読み込んで、保存時点と 100 フレーム後の状態（CPU・VDP・メモリ・VRAM）が作った OS と一致するか比べる。`tests\crossos\data\linux` は Linux で作ったもの |
+| `flash_persist.py` | System Controller のフラッシュが openMSX の再起動後も残るか |
+| `imgui_shot.py OUT.png` | ImGui デバッガの V9968 レジスタとパレットのウィンドウを撮る（目視確認用） |
+| `speed.py` | ノースロットルでのエミュレーション速度（参考値） |
+| `log_files.py` | CI のジョブログ経由でファイルを受け渡す（成果物をダウンロードできない環境用） |
+
+### 既知の制限
+
+- 音の出力は CI では確かめていません（CI に音声デバイスがないため）。実機の Windows で確認してください。
+- 画面の検証は CI では Mesa（llvmpipe、ソフトウェア OpenGL）で行っています。実 GPU のドライバでの表示は個別に確認が必要です。
+- x64 のみです（32 ビット版、ARM64 版は作っていません）。
+- コード署名をしていません（上の SmartScreen の注意を参照）。
+- ユーザーデータ（`Documents\openMSX`）は upstream の openMSX と共有です。
+- RTL 照合スクリプト（`tests/v9968/geo3d_rtl_compare.sh`、`rtl/tb_cmd_speed.v`）は Windows ではネイティブに動きません。下の WSL2 で実行してください。
+
+### WSL2 での RTL 照合
+
+RTL 照合（[Geo3D と RTL の照合](#geo3d-と-rtl-の照合)、[コマンド実行速度](#コマンド実行速度)）には iverilog と z80asm を使うため、
+Windows では WSL2 の Ubuntu で Linux 版として実行します。
+
+```bat
+wsl --install -d Ubuntu
+```
+
+Ubuntu の中で、リポジトリを WSL のファイルシステム（`~` の下）に clone し（`/mnt/c` の下だとビルドが大幅に遅くなります）、
+[ビルド](#ビルド) の手順で Linux 版をビルドしてから、照合に必要なものを入れて実行します。
+
+```bash
+sudo apt-get install iverilog z80asm python3-pip xvfb
+```
+
+```bash
+pip install --user --break-system-packages z80
+```
+
+```bash
+sh tests/v9968/geo3d_rtl_compare.sh ~/geo3d_work
+```
+
+Windows 11 の WSL2 は GUI（WSLg）にも対応しているので、Linux 版の openMSX をそのまま画面付きで動かすこともできます。
 
 ## AI 向けインタフェース（ARCL / MCP）
 
@@ -122,18 +301,10 @@ Claude Code などの MCP クライアントには、例えば次のように登
   "args": ["-mcp", "-mcp-layers", "L0,L1", "-machine", "C-BIOS_V9968_JP"]}}}
 ```
 
-Windows では、MCP 用にはコンソール版の `openmsx-mcp.exe` を使います（中身は `openmsx.exe` と同じで、
-標準入出力が必ずつながるよう PE ヘッダのサブシステムだけを変えたもの。`build/pe_subsystem.py` で作れます）。
-JSON の中では `\` を `\\` と書きます。
+Windows での登録方法（`openmsx-mcp.exe`）は [MCP クライアントへの登録](#mcp-クライアントへの登録) を見てください。
 
-```json
-{"mcpServers": {"openmsx": {"command": "C:\\openMSX\\openmsx-mcp.exe",
-  "args": ["-mcp", "-mcp-layers", "L0,L1", "-machine", "C-BIOS_V9968_JP"]}}}
-```
-
-- openMSX 自身のメッセージは stderr に出ます。stderr が無いとき（GUI 版 `openmsx.exe` を標準エラーなしで
-  起動した場合など）は `%TEMP%\openmsx-mcp.log` に書きます（`arcl_status` の `openmsx_log` で場所が分かります）。
-- MCP の出力はバイナリで、改行は `\n` のまま（`\r\n` には変換しません）。
+- openMSX 自身のメッセージは stderr に出ます。stderr が無いときは `%TEMP%\openmsx-mcp.log`（Windows）に書きます（`arcl_status` の `openmsx_log` で場所が分かります）。
+- MCP の出力はバイナリで、改行は `\n` のまま（Windows でも `\r\n` には変換しません）。
 - `arcl_screenshot` の `path` は OS によらず同じ規則です：`/` 区切りの相対パスのみ。`..`、`:`（ドライブ名・代替データストリーム）、
   `\`、Windows のデバイス名（`CON`、`NUL`、`COM1` など）、末尾が空白や `.` の名前は拒否します。
 
@@ -249,10 +420,7 @@ openMSX は `openMSX/derived/*/bin/openmsx` のうち最も新しくビルドさ
 
 OpenGL が使えない環境（GPU の無い CI など）では `--no-gpu` を付けると `renderer none` で動かし、
 スクリーンショットを使う検査だけを SKIP として、それ以外はすべて実行します（`tests/arcl/test_arcl.py` も同じ）。
-Windows でも同じスクリプトがそのまま動きます（`openMSX\derived\*\install\openmsx-mcp.exe` などを自動で探します。
-`--openmsx` で指定も可）。GitHub Actions の Windows ジョブ（`.github/workflows/ci.yml`）は MSVC でビルドしたあと、
-MCP のスモークテスト（`tests/arcl/smoke_mcp.py`、`openmsx-mcp.exe` と GUI 版 `openmsx.exe` の両方）と、
-両テストスイートを `--no-gpu` で実行します。
+Windows での実行は [Windows でテストする](#windows-でテストする) を見てください。
 
 ### コマンド実行速度
 
@@ -338,7 +506,11 @@ sh tests/v9968/geo3d_rtl_compare.sh /tmp/geo3d_work
 | `Contrib/cbios/C-BIOS_MSX2++_V9968.xml`, `C-BIOS_V9968_JP.xml`（新規） | V9968 搭載マシン（System Controller・Geo3D 付き） |
 | `share/extensions/HRA_V9968.xml`（新規） | 2 台目の VDP としての V9968 Cartridge（#88-#8C）と System Controller |
 | `src/MSXMotherBoard.hh`, `src/imgui/ImGuiUtils.cc/.hh` | デバイス一覧の取得、デバッガの VDP 選択欄 |
-| `src/events/ArclMcpServer.cc/.hh`, `ArclJson.cc/.hh`（新規） | ARCL の MCP サーバと JSON |
+| `src/events/ArclMcpServer.cc/.hh`, `ArclJson.cc/.hh`, `ArclStdio.cc/.hh`（新規） | ARCL の MCP サーバ、JSON、MCP の標準入出力（POSIX 版と Windows 版） |
+| `src/main.cc` | Windows：パイプやファイルにリダイレクトされた stdout/stderr をコンソールに付け替えない（GUI 版での MCP、`> log.txt`） |
+| `build/pe_subsystem.py`（新規） | `openmsx.exe` からコンソール版 `openmsx-mcp.exe` を作る |
+| `build/package-windows/*.py`, `openmsx.wxs`, `openmsx1033.wxl` | Windows の配布物：`openmsx-mcp.exe`・V9968 の文書の同梱、Catapult なしの MSI、upstream と別製品の MSI、WiX の失敗で止める |
+| `build/msvc/openmsx.vcxproj(.filters)`, `src/meson.build` | 追加したソースファイルの登録 |
 | `src/CommandLineParser.cc/.hh`, `src/events/CliConnection.cc/.hh` | `-mcp` 系オプション、接続のコマンド処理を派生クラスで差し替え可能に |
 | `src/video/PostProcessor.cc/.hh`, `VideoLayer.hh`, `src/input/Keyboard.hh`, `MSXJoystick.cc/.hh`, `Mouse.hh` | ARCL 用：生フレームの取得、`type` の入力中判定、ジョイスティック・マウスへの入力 |
 

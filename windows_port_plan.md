@@ -258,3 +258,15 @@ Mesa は mesa-dist-win 25.1.5 を SHA-256 を固定して取得し、テスト�
 新しい push で古い実行を取り消し、サードパーティライブラリと ccache をキャッシュする。
 最初の実行（41608479180）は 4 ジョブとも成功（所要時間：linux 25 分、mingw 19 分、msvc 40 分、xos 1 分未満）。
 mingw ジョブは Laserdisc（libtheora）も含めて全部クロスビルドできる（この開発環境ではネットワークの制限で外していた）。
+
+### フェーズ 7（ドキュメント）：完了（2026-11-03）
+
+README に「Windows 版」の節を設けた：入手（CI の成果物）、インストール（zip / MSI、SmartScreen、upstream との関係と
+共有されるユーザーデータの場所）、実行、MCP クライアントへの登録（Claude Code の `claude mcp add`、Claude Desktop の JSON、
+`-mcp-root` の推奨、ログの場所）、自分でビルドする手順（MSVC、配布物の作成、Linux 上の MinGW クロスビルド）、
+Windows でのテスト（`--no-gpu`、`tests/crossos/`）、既知の制限、WSL2 での RTL 照合。
+ARCL とテストの節にあった Windows の記述はこの節にまとめ、「変更したファイル」に Windows 対応のファイルを追加した。
+`.gitattributes` で `*.sh` `*.tcl` `*.py` `*.v` `*.asm` を LF に固定し、`tests/crossos/data/` を変換対象外にした
+（Windows で `core.autocrlf=true` のまま clone してもテストが同じに動くように。既存ファイルの内容は変わらない）。
+
+これで計画のフェーズ 0〜7 はすべて完了。範囲外（9 章）の項目は手を付けていない。

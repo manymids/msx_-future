@@ -1,0 +1,9 @@
+# Line endings that must not change on a Windows checkout (core.autocrlf=true):
+# shell scripts break with CRLF; the test scripts and data stay identical on
+# every OS.
+*.sh   text eol=lf
+*.tcl  text eol=lf
+*.py   text eol=lf
+*.v    text eol=lf
+*.asm  text eol=lf
+tests/crossos/data/** -text
