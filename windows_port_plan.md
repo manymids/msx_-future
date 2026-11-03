@@ -256,3 +256,5 @@ Mesa は mesa-dist-win 25.1.5 を SHA-256 を固定して取得し、テスト�
 `.github/workflows/ci.yml` に 4 ジョブ：`linux`（ビルド・インストール・全テスト）、`mingw`（Windows 版のクロスビルド）、
 `msvc`（Windows のビルド・全テスト・配布物）、`xos`（Windows のセーブステートを Linux で読み込む）。
 新しい push で古い実行を取り消し、サードパーティライブラリと ccache をキャッシュする。
+最初の実行（41608479180）は 4 ジョブとも成功（所要時間：linux 25 分、mingw 19 分、msvc 40 分、xos 1 分未満）。
+mingw ジョブは Laserdisc（libtheora）も含めて全部クロスビルドできる（この開発環境ではネットワークの制限で外していた）。
