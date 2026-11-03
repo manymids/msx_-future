@@ -229,6 +229,13 @@ openMSX は `openMSX/derived/*/bin/openmsx` のうち最も新しくビルドさ
 
 テストのマシンは既定で `C-BIOS_MSX2++_V9968` です。1 行目に `# openmsx-args: ...` と書いたテストはその引数で起動します。
 
+OpenGL が使えない環境（GPU の無い CI など）では `--no-gpu` を付けると `renderer none` で動かし、
+スクリーンショットを使う検査だけを SKIP として、それ以外はすべて実行します（`tests/arcl/test_arcl.py` も同じ）。
+Windows でも同じスクリプトがそのまま動きます（`openMSX\derived\*\install\openmsx-mcp.exe` などを自動で探します。
+`--openmsx` で指定も可）。GitHub Actions の Windows ジョブ（`.github/workflows/windows-msvc.yml`）は MSVC でビルドしたあと、
+MCP のスモークテスト（`tests/arcl/smoke_mcp.py`、`openmsx-mcp.exe` と GUI 版 `openmsx.exe` の両方）と、
+両テストスイートを `--no-gpu` で実行します。
+
 ### コマンド実行速度
 
 V9968 のコマンドエンジンの速度は、hra! 氏の未改変 `vdp_command.v` / `vdp_command_cache.v` を

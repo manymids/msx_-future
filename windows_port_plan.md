@@ -184,4 +184,38 @@ CI について：
 - libtheora 1.2.0 だけはどこからも取得できなかったため、このローカルの確認ビルドでは Laserdisc を外した（`build/configurations.py` を一時的に変更し、コミットはしていない）。MSVC の CI は Laserdisc を含めて全部ビルドしている。
 - コンパイラは環境変数で渡す（`CC=x86_64-w64-mingw32-gcc-posix CXX=x86_64-w64-mingw32-g++-posix make staticbindist OPENMSX_TARGET_CPU=x86_64 OPENMSX_TARGET_OS=mingw-w64`）。make の引数で渡すと、ホスト用にビルドすべき pkg-config までクロスコンパイルされて失敗する。
 
-まだ確認していないこと：Windows 上での実行（フェーズ 4 で行う）。
+### フェーズ 2（ARCL の Windows 対応）：完了（2026-11-03）
+
+- `src/events/ArclStdio.cc/.hh`：MCP の入出力を OS ごとに分けた。Windows では stdout のハンドルを複製して MCP 専用にし、
+  `WriteFile` でバイナリのまま書く。openMSX 自身の出力は stderr へ、stderr が無ければ `%TEMP%\openmsx-mcp.log` へ。
+  stdin は `PeekNamedPipe` で待つので終了時に固まらない（パイプ以外の stdin は `CancelSynchronousIo` で中断）。Linux の動作は不変。
+- `build/pe_subsystem.py`：`openmsx.exe` から PE ヘッダのサブシステムだけを変えたコンソール版 `openmsx-mcp.exe` を作る
+  （MSVC・MinGW のどちらの exe にも使える）。
+- `arcl_screenshot` の `path`：OS によらず同じ規則（`/` 区切りの相対パスのみ、`..`・`:`・`\`・Windows のデバイス名・
+  末尾が空白や `.` の名前を拒否）。ほかの処理より先に検査する。
+- `arcl_status` に `openmsx_log`（openMSX のメッセージの出力先）を追加。README に Windows の MCP 設定例。
+- 調査項目だった「GUI 版 `openmsx.exe` で `-mcp` が動くか」：最初は動かなかった（クライアントのパイプが即座に閉じる）。
+  原因は upstream の `main.cc` が Windows で起動時に親のコンソールへ接続し、stdout/stderr を `CONOUT$` に付け替えて
+  いたこと（パイプが閉じる）。パイプやファイルにリダイレクトされているストリームは付け替えないように修正し（フェーズ 3 で実施）、
+  GUI 版でも MCP が動くようになった。`openmsx > log.txt` の出力が失われる問題も同時に直る。
+
+### フェーズ 3（テストの Windows 対応）：完了（2026-11-03）
+
+- `run_tests.py` と `test_arcl.py` に `--no-gpu`（`renderer none` で実行し、スクリーンショットの検査だけ SKIP）。
+- `lib.tcl`：`shot`（レンダラが無ければ SKIP）と `after_frame`（レンダラが無いときは次のフレームの先頭まで
+  エミュレーション時間で待つ。`after frame` はレンダラが無いと発生しない）。
+- 実行ファイルの自動検出（Windows の `openmsx-mcp.exe` / `openmsx.exe`、MinGW の bindist）、Tcl に渡すパスは `/` 区切り、
+  セーブステートの後始末は openMSX が返すパス（＋サムネイル）で行う（`~/.openMSX` 決め打ちをやめた）。
+
+Windows（GitHub Actions、MSVC x64 Release、GPU なし）での結果（実行 41573037830）：
+
+| ステップ | 結果 |
+|---|---|
+| MCP スモークテスト（`openmsx-mcp.exe`） | 15 項目すべて PASS |
+| MCP スモークテスト（`openmsx.exe`、GUI） | 15 項目すべて PASS |
+| V9968 テスト（`--no-gpu`） | 84 PASS、失敗 0（スクリーンショット 18 件は SKIP） |
+| ARCL テスト（`--no-gpu`） | 62 PASS、失敗 0（スクリーンショット 7 件は SKIP） |
+
+Linux では従来どおり全件（スクリーンショット検査を含む）PASS。
+
+まだ確認していないこと：Windows 上での画面表示・音・スクリーンショット（GPU のある Windows 機が必要。フェーズ 4）。
