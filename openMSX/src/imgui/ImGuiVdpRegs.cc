@@ -396,23 +396,50 @@ static constexpr auto regFunctions = std::array{
 	// V9968 registers (the displayFunc returns "" on other VDPs, where
 	// R#20/21 are the color burst registers)
 	R{{S{20, 0x80}}, "S16: 16 sprites per line in sprite mode 1/2",
-	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat(v ? 16 : (g_vdp->isSpriteMode3() ? 16 : 8), " sprites/line, ") : TemporaryString(""); }},
+	  [](uint32_t v) -> TemporaryString {
+		if (!g_vdp->isV9968()) return TemporaryString("");
+		return tmpStrCat(v ? 16 : (g_vdp->isSpriteMode3() ? 16 : 8), " sprites/line, ");
+	  }},
 	R{{S{20, 0x08}}, "SP3: sprite mode 3",
-	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat("sprite mode ", v ? "3"sv : "1/2"sv, ", ") : TemporaryString(""); }},
+	  [](uint32_t v) -> TemporaryString {
+		if (!g_vdp->isV9968()) return TemporaryString("");
+		return tmpStrCat("sprite mode ", v ? "3"sv : "1/2"sv, ", ");
+	  }},
 	R{{S{20, 0x02}}, "SVNS: sprites are not affected by R#23",
-	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat("sprites ", v ? "ignore"sv : "follow"sv, " R#23\n") : TemporaryString(""); }},
+	  [](uint32_t v) -> TemporaryString {
+		if (!g_vdp->isV9968()) return TemporaryString("");
+		return tmpStrCat("sprites ", v ? "ignore"sv : "follow"sv, " R#23\n");
+	  }},
 	R{{S{20, 0x10}}, "EPAL: extended (15-bit, 256 entry) palette",
-	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat(v ? "extended"sv : "V9938"sv, " palette, ") : TemporaryString(""); }},
+	  [](uint32_t v) -> TemporaryString {
+		if (!g_vdp->isV9968()) return TemporaryString("");
+		return tmpStrCat(v ? "extended"sv : "V9938"sv, " palette, ");
+	  }},
 	R{{S{20, 0x20}}, "FIL: flat interlace",
-	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat(v ? "flat"sv : "normal"sv, " interlace\n") : TemporaryString(""); }},
+	  [](uint32_t v) -> TemporaryString {
+		if (!g_vdp->isV9968()) return TemporaryString("");
+		return tmpStrCat(v ? "flat"sv : "normal"sv, " interlace\n");
+	  }},
 	R{{S{20, 0x40}}, "CEIE: command end interrupt",
-	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat("command end interrupt ", v ? "on"sv : "off"sv, ", ") : TemporaryString(""); }},
+	  [](uint32_t v) -> TemporaryString {
+		if (!g_vdp->isV9968()) return TemporaryString("");
+		return tmpStrCat("command end interrupt ", v ? "on"sv : "off"sv, ", ");
+	  }},
 	R{{S{20, 0x04}}, "ILNS: R#19 is an absolute line number (not affected by R#23)",
-	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat("line interrupt ", v ? "absolute"sv : "relative to R#23"sv, ", ") : TemporaryString(""); }},
+	  [](uint32_t v) -> TemporaryString {
+		if (!g_vdp->isV9968()) return TemporaryString("");
+		return tmpStrCat("line interrupt ", v ? "absolute"sv : "relative to R#23"sv, ", ");
+	  }},
 	R{{S{20, 0x01}}, "HS: high-speed command mode",
-	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat(v ? "high-speed"sv : "normal-speed"sv, " commands\n") : TemporaryString(""); }},
+	  [](uint32_t v) -> TemporaryString {
+		if (!g_vdp->isV9968()) return TemporaryString("");
+		return tmpStrCat(v ? "high-speed"sv : "normal-speed"sv, " commands\n");
+	  }},
 	R{{S{21, 0x01}}, "V58: V9958 compatible mode",
-	  [](uint32_t v) { return g_vdp->isV9968() ? tmpStrCat(v ? "V9958 compatible"sv : "V9968 extended"sv, " mode\n") : TemporaryString(""); }},
+	  [](uint32_t v) -> TemporaryString {
+		if (!g_vdp->isV9968()) return TemporaryString("");
+		return tmpStrCat(v ? "V9958 compatible"sv : "V9968 extended"sv, " mode\n");
+	  }},
 
 	// Command registers
 	R{{S{46, 0xF0}}, "command code", [](uint32_t v) {

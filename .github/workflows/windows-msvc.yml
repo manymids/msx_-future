@@ -11,6 +11,11 @@ on:
       - '.github/workflows/windows-msvc.yml'
   workflow_dispatch:
 
+# A newer push makes the running build pointless: cancel it (saves minutes).
+concurrency:
+  group: windows-msvc-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   msvc:
     runs-on: windows-2022
@@ -28,9 +33,11 @@ jobs:
       - uses: microsoft/setup-msbuild@v2
 
       # The third-party libraries only change with build/3rdparty*; cache them.
-      - name: Cache third-party libraries
+      # Restore / save separately: saved as soon as they are built, even
+      # when the openMSX build after it fails.
+      - name: Restore third-party libraries
         id: cache3rd
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             openMSX/derived/3rdparty
@@ -44,6 +51,15 @@ jobs:
       - name: Build third-party libraries
         if: steps.cache3rd.outputs.cache-hit != 'true'
         run: msbuild -m -nologo -v:minimal "-p:Configuration=Release;Platform=x64" build\3rdparty\3rdparty.sln
+
+      - name: Save third-party libraries
+        if: steps.cache3rd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            openMSX/derived/3rdparty
+            openMSX/derived/x64-VC-Release/3rdParty
+          key: ${{ steps.cache3rd.outputs.cache-primary-key }}
 
       - name: Build openMSX
         run: msbuild -m -nologo -v:minimal "-p:Configuration=Release;Platform=x64" build\msvc\openmsx.sln
