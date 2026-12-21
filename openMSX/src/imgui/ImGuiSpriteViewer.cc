@@ -147,7 +147,7 @@ static void renderSpriteAttrib(const VramTable& att, int sprite, int mode, int s
 //  VRAM is flat (not interleaved) in sprite mode 3, so logical = physical.
 void ImGuiSpriteViewer::paintMode3(VDP& vdp)
 {
-	const auto& vram = vdp.getVRAM().getData();
+	const auto vram = vdp.getVRAM().getSpriteData(); // (V9968: sprite bank)
 	auto vramMask = unsigned(vram.size() - 1);
 	auto rd = [&](unsigned addr) { return vram[addr & vramMask]; };
 	unsigned attBase = unsigned(vdp.getSpriteAttributeTableBase()) & ~0x1FFu;
@@ -305,7 +305,7 @@ void ImGuiSpriteViewer::paint(MSXMotherBoard* motherBoard)
 	im::Window(title.c_str(), &show, [&]{
 		auto* vdp = selectVDP(*motherBoard, vdpName);
 		if (!vdp) return;
-		const auto& vram = vdp->getVRAM().getData();
+		const auto vram = vdp->getVRAM().getSpriteData(); // (V9968: sprite bank)
 
 		auto modeToStr = [](int mode) {
 			if (mode == 0) return "no sprites";

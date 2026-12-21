@@ -1138,6 +1138,8 @@ private:
 	  */
 	void vramWrite(uint8_t value, EmuTime time);
 	void changeRegisterV9968(uint8_t reg, uint8_t val, EmuTime time);
+	/** V9968: write one of the VRAM bank registers R#28-R#30. */
+	void setVramBanks(uint8_t reg, uint8_t val, EmuTime time);
 	void changeRegisterCommon(uint8_t reg, uint8_t val, EmuTime time);
 	void writePort4(uint8_t value, EmuTime time);
 	[[nodiscard]] uint8_t readPort4(EmuTime time) const;

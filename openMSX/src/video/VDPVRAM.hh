@@ -312,7 +312,9 @@ public:
 	  * @return true iff the address is inside this window.
 	  */
 	[[nodiscard]] bool isInside(unsigned address) const {
-		return (address & combiMask) == baseAddr;
+		// (V9968: 'address' is a physical address, A21-A18 select the
+		// 256kB bank, which must be the bank of this window)
+		return ((address ^ bankOffset) & combiMask) == baseAddr;
 	}
 
 	/** Is isInside(address & addressMask) for any address in the range
@@ -330,7 +332,7 @@ public:
 	  */
 	void notify(unsigned address, EmuTime time) {
 		if (isInside(address)) {
-			observer->updateVRAM(address - baseAddr, time);
+			observer->updateVRAM((address ^ bankOffset) - baseAddr, time);
 		}
 	}
 
@@ -345,6 +347,22 @@ public:
 		// only apply sizeMask after observers have been notified
 		sizeMask = newSizeMask;
 	}
+
+	/** V9968: select the 256kB VRAM bank this window reads from (and
+	  * which writes notify it). The observer is told first, like for a
+	  * change of the mask.
+	  */
+	void setBank(unsigned bank, EmuTime time) {
+		unsigned offset = bank << 18;
+		if (offset == bankOffset) return;
+		if (isEnabled()) observer->updateWindow(true, time);
+		setBankNoNotify(bank);
+	}
+	void setBankNoNotify(unsigned bank) {
+		bankOffset = bank << 18;
+		data = baseData + bankOffset;
+	}
+	[[nodiscard]] unsigned getBank() const { return bankOffset >> 18; }
 
 	template<typename Archive>
 	void serialize(Archive& ar, unsigned version);
@@ -366,7 +384,16 @@ private:
 
 	/** Pointer to the entire VRAM data.
 	  */
+	uint8_t* baseData;
+
+	/** Pointer to the VRAM data of the selected bank (V9968: 'baseData'
+	  * plus 'bankOffset', other VDPs: 'baseData').
+	  */
 	uint8_t* data;
+
+	/** V9968: offset of the selected 256kB bank (bank << 18).
+	  */
+	unsigned bankOffset = 0;
 
 	/** Observer associated with this VRAM window.
 	  * It will be called when changes occur within the window.
@@ -455,7 +482,8 @@ public:
 			return;
 		}
 
-		writeCommon(address, value, time);
+		// V9968: the destination bank (R#30 bit7-4)
+		writeCommon(address | cmdWriteWindow.bankOffset, value, time);
 	}
 
 	/** Write a byte to VRAM through the CPU interface.
@@ -479,7 +507,13 @@ public:
 			// to range [0x4000,0x8000)
 			return;
 		}
+		physWrite(address | cpuBankOffset, value, time); // V9968: R#28 bank
+	}
 
+	/** Like cpuWrite(), but with a physical address (V9968: including
+	  * the bank in A21-A18), no mirroring.
+	  */
+	void physWrite(unsigned address, uint8_t value, EmuTime time) {
 		// We should still sync with cmdEngine, even if the VRAM already
 		// contains the value we're about to write (e.g. it's possible
 		// syncing with cmdEngine changes that value, and this write
@@ -506,7 +540,7 @@ public:
 		#endif
 		assert(vdp.isInsideFrame(time));
 
-		address &= sizeMask;
+		address = (address & sizeMask) | cpuBankOffset; // V9968: R#28 bank
 		if (cmdWriteWindow.isInside(address)) {
 			cmdEngine->sync(time);
 		}
@@ -580,11 +614,43 @@ public:
 	  */
 	void change4k8kMapping(bool mapping8k);
 
-	/** Only used by debugger
-	 */
+	/** Only used by debugger.
+	  * V9968: the 256kB bank of the background (R#29 bit3-0).
+	  */
 	[[nodiscard]] std::span<const uint8_t> getData() const {
-		return {data.data(), data.size()};
+		if (banks == 1) return {data.data(), data.size()};
+		return getBankData(bitmapVisibleWindow.getBank());
 	}
+
+	/** Only used by debugger.
+	  * V9968: the 256kB bank of the sprites (R#29 bit7-4).
+	  */
+	[[nodiscard]] std::span<const uint8_t> getSpriteData() const {
+		if (banks == 1) return getData();
+		return getBankData(spriteAttribTable.getBank());
+	}
+
+	/** V9968: one 256kB bank of the VRAM (only used by debugger). */
+	[[nodiscard]] std::span<const uint8_t> getBankData(unsigned bank) const {
+		assert(bank < banks);
+		return {data.data() + (bank << 18), actualSize};
+	}
+
+	/** V9968: number of 256kB banks (16, other VDPs: 1). */
+	[[nodiscard]] unsigned getNumBanks() const { return banks; }
+
+	/** V9968 VRAM banks (R#28-R#30), each 0-15. Only call when they
+	  * change; the caller syncs the subsystems that depend on them
+	  * (the windows notify their observers).
+	  */
+	void setCpuBank(unsigned bank) {
+		assert(bank < banks);
+		cpuBankOffset = bank << 18;
+	}
+	[[nodiscard]] unsigned getCpuBank() const { return cpuBankOffset >> 18; }
+	void setBackgroundBank(unsigned bank, EmuTime time);
+	void setSpriteBank(unsigned bank, EmuTime time);
+	void setCommandBanks(unsigned src, unsigned dst, EmuTime time);
 
 	template<typename Archive>
 	void serialize(Archive& ar, unsigned version);
@@ -611,6 +677,7 @@ private:
 		spritePatternTable.notify(address, time);
 
 		data[address] = value;
+		usedBanks |= 1u << (address >> 18); // V9968: for serialize()
 
 		// Cache dirty marking should happen after the commit,
 		// otherwise the cache could be re-validated based on old state.
@@ -685,7 +752,9 @@ private:
 	void debugReadBlock(unsigned start, std::span<uint8_t> output, EmuTime time,
 	                    bool cmdWrites, auto transform);
 	[[nodiscard]] bool cmdWritesInside(unsigned first, unsigned last) const {
-		return cmdWriteWindow.intersects(first, last, sizeMask);
+		// (V9968: [first, last] is inside one bank)
+		if ((first & ~0x3FFFFu) != cmdWriteWindow.bankOffset) return false;
+		return cmdWriteWindow.intersects(first & 0x3FFFF, last & 0x3FFFF, sizeMask);
 	}
 
 	// TODO: Renderer field can be removed, if updateDisplayMode
@@ -712,8 +781,25 @@ private:
 
 	/** Actual size of VRAM. Normally this is in sync with sizeMask, but
 	  * for 16kb VRAM sizeMask is 32kb-1 while actualSize is only 16kb.
+	  * V9968: the size of one bank (256kB).
 	  */
 	const unsigned actualSize;
+
+	/** V9968: 16 banks of 256kB (4MB), selected by R#28-R#30. Other
+	  * VDPs: 1.
+	  */
+	const unsigned banks;
+
+	/** V9968: offset of the CPU access bank (R#28 bit3-0, << 18).
+	  */
+	unsigned cpuBankOffset = 0;
+
+	/** V9968: banks that may hold non-zero data (bit n = bank n, bank 0
+	  * is always included). Only these are stored in savestates, so
+	  * software that does not use the banks keeps small states and fast
+	  * reverse snapshots.
+	  */
+	unsigned usedBanks = 1;
 
 	/** Corresponds to the VR bit (bit 3 in VDP register 8).
 	  */
@@ -730,6 +816,9 @@ public:
 	VRAMWindow spriteAttribTable;
 	VRAMWindow spritePatternTable;
 };
+
+// version 2: V9968 4MB VRAM (16 banks)
+SERIALIZE_CLASS_VERSION(VDPVRAM, 2);
 
 } // namespace openmsx
 

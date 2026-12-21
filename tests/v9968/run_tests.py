@@ -18,6 +18,8 @@ Usage:
 --no-gpu   run openMSX with 'renderer none' (machines without OpenGL, such as
            CI runners): everything but the screenshot checks is tested
 
+t_vram4m.tcl checks the 4MB VRAM banks (R#28-R#30).
+
 Tests run on the machine 'C-BIOS_MSX2++_V9968' unless their first line is
 '# openmsx-args: ...' (t_vdp2.tcl: C-BIOS_MSX2+ with the HRA_V9968 and
 geo3d88 extensions). These machines and extensions are installed together
@@ -146,6 +148,10 @@ def check_images(shotdir):
     r, g, bl = img('spr_sc8_sp3').getpixel((32 + 108, 14 + 108))[:3]
     check('SCREEN8 sprite mode 3: fixed 16 colors (color 9 = blue)',
           bl > 150 and r < 80 and g < 80)
+    # 4MB VRAM: the background is displayed from bank 9 (R#29), which is
+    # green (bank 0 is black)
+    r, g, bl = img('vram_bg9').getpixel((160, 100))[:3]
+    check('VRAM bank 9 displayed (R#29)', g > 200 and r < 60 and bl < 60)
     # EPAL in Graphic 7: border (R#7) and pixels are palette entry 0x80
     b = img('basic_epal')
     check('G7 EPAL border color', b.getpixel((5, 5)) == (255, 0, 131))

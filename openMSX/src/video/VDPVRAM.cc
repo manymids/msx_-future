@@ -18,7 +18,8 @@ namespace openmsx {
 // class VRAMWindow
 
 VRAMWindow::VRAMWindow(Ram& vram)
-	: data(vram.data())
+	: baseData(vram.data())
+	, data(vram.data())
 	// sizeMask will be initialized shortly by the VDPVRAM class
 {
 }
@@ -26,7 +27,9 @@ VRAMWindow::VRAMWindow(Ram& vram)
 
 uint8_t VDPVRAM::debugRead(unsigned address, EmuTime time)
 {
-	address &= sizeMask;
+	// 'address' is physical: V9968 bank in A21-A18 (kept), mirroring
+	// below that
+	address = (address & sizeMask) | (address & ~0x3FFFFu);
 	if (cmdWriteWindow.isInside(address)) {
 		cmdEngine->sync(time);
 	}
@@ -40,7 +43,8 @@ void VDPVRAM::debugReadBlock(unsigned start, std::span<uint8_t> output, EmuTime 
 		cmdEngine->sync(time);
 	}
 	for (auto i : xrange(output.size())) {
-		output[i] = data[transform(unsigned(start + i)) & sizeMask];
+		unsigned a = transform(unsigned(start + i));
+		output[i] = data[(a & sizeMask) | (a & ~0x3FFFFu)];
 	}
 }
 
@@ -75,8 +79,10 @@ VDPVRAM::LogicalVRAMDebuggable::LogicalVRAMDebuggable(const VDP& vdp_)
 
 unsigned VDPVRAM::LogicalVRAMDebuggable::transform(unsigned address)
 {
+	// (V9968: in the CPU access bank, R#28)
 	const auto& vram = OUTER(VDPVRAM, logicalVRAMDebug);
-	return vram.vdp.getDisplayMode().isPlanar() ? planarAddress(address) : address;
+	return (vram.vdp.getDisplayMode().isPlanar() ? planarAddress(address) : address)
+	     | vram.cpuBankOffset;
 }
 
 uint8_t VDPVRAM::LogicalVRAMDebuggable::read(unsigned address, EmuTime time)
@@ -92,16 +98,23 @@ void VDPVRAM::LogicalVRAMDebuggable::readBlock(unsigned start, std::span<uint8_t
 	auto& vram = OUTER(VDPVRAM, logicalVRAMDebug);
 	auto time = getMotherBoard().getCurrentTime();
 	auto last = unsigned(start + output.size() - 1);
+	unsigned b = vram.cpuBankOffset; // V9968: R#28 bank
 	if (vram.vdp.getDisplayMode().isPlanar()) {
-		// planarAddress() maps an even address 'a' to 'a / 2', an odd one to '0x10000 + a / 2'
-		bool cmdWrites =
-			(((start + 1) / 2 <= last / 2) &&
-			 vram.cmdWritesInside((start + 1) / 2, last / 2)) ||
-			(((start | 1) <= last) &&
-			 vram.cmdWritesInside(0x10000 + start / 2, 0x10000 + (last - 1) / 2));
-		vram.debugReadBlock(start, output, time, cmdWrites, planarAddress);
+		// planarAddress() maps an even address 'a' to 'a / 2', an odd one
+		// to '0x10000 + a / 2' (A17 is kept)
+		auto inside = [&](unsigned f, unsigned l) {
+			return vram.cmdWritesInside(b | f, b | l);
+		};
+		bool cmdWrites = ((start ^ last) & 0x20000) // (conservative)
+			|| (((start + 1) / 2 <= last / 2) &&
+			    inside(planarAddress(start + ((start & 1) ? 1 : 0)), planarAddress(last & ~1u)))
+			|| (((start | 1) <= last) &&
+			    inside(planarAddress(start | 1), planarAddress((last & 1) ? last : last - 1)));
+		vram.debugReadBlock(start, output, time, cmdWrites,
+		                    [b](unsigned a) { return planarAddress(a) | b; });
 	} else {
-		vram.debugReadBlock(start, output, time, vram.cmdWritesInside(start, last), std::identity{});
+		vram.debugReadBlock(start, output, time, vram.cmdWritesInside(b | start, b | last),
+		                    [b](unsigned a) { return a | b; });
 	}
 }
 
@@ -109,7 +122,8 @@ void VDPVRAM::LogicalVRAMDebuggable::write(
 	unsigned address, uint8_t value, EmuTime time)
 {
 	auto& vram = OUTER(VDPVRAM, logicalVRAMDebug);
-	vram.cpuWrite(transform(address), value, time);
+	unsigned a = transform(address);
+	vram.cpuWrite(a & 0x3FFFF, value, time); // cpuWrite() adds the bank again
 }
 
 
@@ -136,15 +150,21 @@ void VDPVRAM::PhysicalVRAMDebuggable::readBlock(unsigned start, std::span<uint8_
 	if (output.empty()) return;
 	auto& vram = OUTER(VDPVRAM, physicalVRAMDebug);
 	auto last = unsigned(start + output.size() - 1);
+	// (V9968: sync when the range crosses a bank)
+	bool cmdWrites = ((start ^ last) & ~0x3FFFFu) || vram.cmdWritesInside(start, last);
 	vram.debugReadBlock(start, output, getMotherBoard().getCurrentTime(),
-	                    vram.cmdWritesInside(start, last), std::identity{});
+	                    cmdWrites, std::identity{});
 }
 
 void VDPVRAM::PhysicalVRAMDebuggable::write(
 	unsigned address, uint8_t value, EmuTime time)
 {
 	auto& vram = OUTER(VDPVRAM, physicalVRAMDebug);
-	vram.cpuWrite(address, value, time);
+	if (vram.banks == 1) {
+		vram.cpuWrite(address, value, time);
+	} else {
+		vram.physWrite(address, value, time); // V9968: 4MB, A21-A18 = bank
+	}
 }
 
 
@@ -160,12 +180,19 @@ static constexpr unsigned bufferSize(unsigned size)
 	return std::max(0x20000u, size);
 }
 
+// V9968: 16 banks of 256kB (R#28-R#30)
+static unsigned numBanks(const VDP& vdp)
+{
+	return vdp.isV9968() ? 16 : 1;
+}
+
 VDPVRAM::VDPVRAM(VDP& vdp_, unsigned size, EmuTime time)
 	: vdp(vdp_)
-	, data(*vdp_.getDeviceConfig2().getXML(), bufferSize(size))
+	, data(*vdp_.getDeviceConfig2().getXML(), bufferSize(size) * numBanks(vdp_))
 	, logicalVRAMDebug (vdp)
-	, physicalVRAMDebug(vdp, size)
+	, physicalVRAMDebug(vdp, size * numBanks(vdp_))
 	, actualSize(size)
+	, banks(numBanks(vdp_))
 	, vrMode(vdp.getVRMode())
 	, cmdReadWindow(data)
 	, cmdWriteWindow(data)
@@ -189,7 +216,14 @@ void VDPVRAM::clear()
 {
 	// Initialise VRAM data array.
 	data.clear(0); // fill with zeros (unless initialContent is specified)
-	if (data.size() != actualSize) {
+	usedBanks = 1;
+	for (auto b : xrange(1u, banks)) { // (non-zero with initialContent)
+		auto bank = std::span{data.data() + (b << 18), actualSize};
+		if (std::ranges::any_of(bank, [](uint8_t v) { return v != 0; })) {
+			usedBanks |= 1u << b;
+		}
+	}
+	if (data.size() != actualSize * banks) {
 		assert(data.size() > actualSize);
 		// Read from unconnected VRAM returns random data.
 		// TODO reading same location multiple times does not always
@@ -277,6 +311,30 @@ void VDPVRAM::updateVRMode(bool newVRmode, EmuTime time)
 			std::swap(data[i], data[swapAddr(i)]);
 		}
 	}
+}
+
+void VDPVRAM::setBackgroundBank(unsigned bank, EmuTime time)
+{
+	assert(bank < banks);
+	nameTable          .setBank(bank, time);
+	colorTable         .setBank(bank, time);
+	patternTable       .setBank(bank, time);
+	bitmapVisibleWindow.setBank(bank, time);
+	bitmapCacheWindow  .setBank(bank, time);
+}
+
+void VDPVRAM::setSpriteBank(unsigned bank, EmuTime time)
+{
+	assert(bank < banks);
+	spriteAttribTable .setBank(bank, time);
+	spritePatternTable.setBank(bank, time);
+}
+
+void VDPVRAM::setCommandBanks(unsigned src, unsigned dst, EmuTime time)
+{
+	assert((src < banks) && (dst < banks));
+	cmdReadWindow .setBank(src, time); // also the LFMM font
+	cmdWriteWindow.setBank(dst, time);
 }
 
 void VDPVRAM::setRenderer(Renderer* newRenderer, EmuTime time)
@@ -374,14 +432,55 @@ void VRAMWindow::serialize(Archive& ar, unsigned /*version*/)
 }
 
 template<typename Archive>
-void VDPVRAM::serialize(Archive& ar, unsigned /*version*/)
+void VDPVRAM::serialize(Archive& ar, unsigned version)
 {
 	if constexpr (Archive::IS_LOADER) {
 		vrMode = vdp.getVRMode();
 		setSizeMask(static_cast<MSXDevice&>(vdp).getCurrentTime());
 	}
 
+	// V9968 (version 2): bank 0 ("data") and the other banks that may hold
+	// non-zero data; the banks that are not stored are all zero. Older
+	// states only have bank 0, the other banks are cleared.
 	ar.serialize_blob("data", std::span{data.data(), actualSize});
+	if (banks > 1) {
+		static constexpr std::array<const char*, 16> tags = {
+			"data", "bank1", "bank2", "bank3", "bank4", "bank5", "bank6", "bank7",
+			"bank8", "bank9", "bank10", "bank11", "bank12", "bank13", "bank14", "bank15"};
+		unsigned stored = usedBanks | 1;
+		if (ar.versionAtLeast(version, 2)) {
+			ar.serialize("usedBanks", stored);
+		} else {
+			stored = 1;
+		}
+		for (auto b : xrange(1u, banks)) {
+			auto bank = std::span{data.data() + (b << 18), actualSize};
+			if (stored & (1u << b)) {
+				ar.serialize_blob(tags[b], bank);
+			} else if constexpr (Archive::IS_LOADER) {
+				std::ranges::fill(bank, 0);
+			}
+		}
+		if constexpr (Archive::IS_LOADER) {
+			usedBanks = stored;
+		}
+	}
+	if constexpr (Archive::IS_LOADER) {
+		// The banks follow the V9968 registers R#28-R#30 (loaded before).
+		if (banks > 1) {
+			cpuBankOffset = (vdp.peekRegister(28, EmuTime::zero()) & 0x0F) << 18;
+			uint8_t r29 = vdp.peekRegister(29, EmuTime::zero());
+			uint8_t r30 = vdp.peekRegister(30, EmuTime::zero());
+			for (auto* w : {&nameTable, &colorTable, &patternTable,
+			                &bitmapVisibleWindow, &bitmapCacheWindow}) {
+				w->setBankNoNotify(r29 & 0x0F);
+			}
+			spriteAttribTable .setBankNoNotify(r29 >> 4);
+			spritePatternTable.setBankNoNotify(r29 >> 4);
+			cmdReadWindow     .setBankNoNotify(r30 & 0x0F);
+			cmdWriteWindow    .setBankNoNotify(r30 >> 4);
+		}
+	}
 	ar.serialize("cmdReadWindow",       cmdReadWindow,
 	             "cmdWriteWindow",      cmdWriteWindow,
 	             "nameTable",           nameTable,

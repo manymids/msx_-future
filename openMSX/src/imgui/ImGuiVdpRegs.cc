@@ -181,6 +181,9 @@ static constexpr auto v9968Descriptions = std::array{
 	std::pair<uint8_t, RD>{20, RD{{"S16", "CEI", "FIL", "EPL", "SP3", "ILN", "SVN", "HS "}, "Mode register 5 (V9968)"}},
 	std::pair<uint8_t, RD>{21, RD{{" - ", " - ", " - ", " - ", " - ", " - ", " - ", "V58"}, "Mode register 6 (V9968, V58 = 1: V9958 compatible mode)"}},
 	std::pair<uint8_t, RD>{25, RD{{"SPS", "CMD", "VDS", "YAE", "YJK", "WTE", "MSK", "SP2"}, "V9958 control register (SPS: V9968 sprite priority rotation)"}},
+	std::pair<uint8_t, RD>{28, RD{{" - ", " - ", " - ", " - ", "CB3", "CB2", "CB1", "CB0"}, "VRAM bank of the CPU access (V9968 4MB VRAM, 16 x 256kB)"}},
+	std::pair<uint8_t, RD>{29, RD{{"SB3", "SB2", "SB1", "SB0", "BB3", "BB2", "BB1", "BB0"}, "VRAM banks of the sprites (SB) and the background (BB)"}},
+	std::pair<uint8_t, RD>{30, RD{{"DB3", "DB2", "DB1", "DB0", "SB3", "SB2", "SB1", "SB0"}, "VRAM banks of the command destination (DB) and source (SB, also the LFMM font)"}},
 	std::pair<uint8_t, RD>{33, RD{{"FA15", "FA14", "FA13", "FA12", "SX11", "SX10", "SX9", "SX8"}, "Source X high register / font address (LFMM)"}},
 	std::pair<uint8_t, RD>{34, RD{{"SY7", "SY6", "SY5", "SY4", "SY3", "SY2", "FA17", "FA16"}, "Source Y low register / font address (LFMM)"}},
 	std::pair<uint8_t, RD>{35, RD{{" 0 ", " 0 ", " 0 ", "SY12", "SY11", "SY10", "SY9", "SY8"}, "Source Y high register"}},
@@ -729,7 +732,7 @@ void ImGuiVdpRegs::paint(MSXMotherBoard* motherBoard)
 			}
 			if (v9968) {
 				im::TreeNode("V9968 registers", &openV9968, [&]{
-					static constexpr auto v9968Regs = std::to_array<uint8_t>({20, 21});
+					static constexpr auto v9968Regs = std::to_array<uint8_t>({20, 21, 28, 29, 30});
 					drawSection(v9968Regs, registerValues, *vdp, time);
 					auto p4 = vdp->peekPort4(time);
 					ImGui::StrCat("Port#4: 0x", hex_string<2>(p4),

@@ -456,6 +456,13 @@ void VDP::reset(EmuTime time)
 
 	// Tell the subsystems of the new mask values.
 	resetMasks(time);
+	if (isV9968()) {
+		// VRAM banks (R#28-R#30, reset to 0 by resetInit())
+		vram->setCpuBank(0);
+		vram->setBackgroundBank(0, time);
+		vram->setSpriteBank(0, time);
+		vram->setCommandBanks(0, 0, time);
+	}
 
 	// Init scheduling.
 	frameCount = -1;
@@ -1064,6 +1071,42 @@ void VDP::commandEnd(EmuTime /*time*/)
 	}
 }
 
+void VDP::setVramBanks(uint8_t reg, uint8_t val, EmuTime time)
+{
+	// V9968 R#28: CPU bank (bit3-0), R#29: background (bit3-0) and sprite
+	// (bit7-4) banks, R#30: command source (bit3-0, also the LFMM font)
+	// and destination (bit7-4) banks. They are not latched: a change takes
+	// effect immediately (also for a running command, RTL 2026-11-17).
+	uint8_t change = val ^ controlRegs[reg];
+	if (!change) return;
+	switch (reg) {
+	case 28:
+		// The byte the CPU interface already read ahead is not read again
+		// (as for R#14).
+		controlRegs[28] = val;
+		vram->setCpuBank(val & 0x0F);
+		break;
+	case 29:
+		if (change & 0x0F) {
+			renderer->updateNameBase(0, time); // sync the renderer
+			vram->setBackgroundBank(val & 0x0F, time);
+		}
+		if (change & 0xF0) {
+			spriteChecker->sync(time);
+			vram->setSpriteBank(val >> 4, time);
+		}
+		controlRegs[29] = val;
+		break;
+	case 30:
+		cmdEngine->sync(time);
+		controlRegs[30] = val;
+		vram->setCommandBanks(val & 0x0F, val >> 4, time);
+		break;
+	default:
+		UNREACHABLE;
+	}
+}
+
 void VDP::changeRegisterV9968(uint8_t reg, uint8_t val, EmuTime time)
 {
 	bool ext = isV9968ExtMode();
@@ -1148,7 +1191,11 @@ void VDP::changeRegisterV9968(uint8_t reg, uint8_t val, EmuTime time)
 		// S#1 ID: 00010 in compatible mode, 00011 in extended mode.
 		statusReg1 = (val & 0x01) ? 0x04 : 0x06;
 		if (val & 0x01) {
-			// Back to compatible mode: clear A17 of all table bases.
+			// Back to compatible mode: all VRAM banks back to 0.
+			setVramBanks(28, 0, time);
+			setVramBanks(29, 0, time);
+			setVramBanks(30, 0, time);
+			// Clear A17 of all table bases.
 			changeRegisterCommon( 2, controlRegs[ 2] & 0x7F, time);
 			changeRegisterCommon( 4, controlRegs[ 4] & 0x3F, time);
 			changeRegisterCommon( 6, controlRegs[ 6] & 0x3F, time);
@@ -1158,9 +1205,17 @@ void VDP::changeRegisterV9968(uint8_t reg, uint8_t val, EmuTime time)
 		cmdEngine->updateDisplayMode(displayMode, getCmdBit(), time);
 		return;
 	}
+	case 28: case 29: case 30:
+		// VRAM banks (4MB = 16 x 256kB). Write only, can only be written
+		// in extended mode and while the extended registers are unlocked.
+		if (!ext || lockExtReg) return;
+		if (reg == 28) val &= 0x0F; // bit7-4 reserved
+		if (val == controlRegs[reg]) return;
+		setVramBanks(reg, val, time);
+		return;
 	case 22:
 	case 24:
-	case 28: case 29: case 30: case 31:
+	case 31:
 		return; // not implemented
 	case 25:
 		// SPS can only be written in extended mode, and not while the
