@@ -605,10 +605,16 @@ SpriteChecker::FillResult SpriteChecker::fillSprites3(int minLine, int maxLine)
 		unsigned rows = 16u << sizeShift;
 		unsigned height = attr[2] ? attr[2] : 256;
 
+		// SVNS=0 (RTL 2026-11-15): Y is a 10-bit two's complement
+		// number, only -256..255 is shown, on the 256-line ring of the
+		// background (-256..-1 at the same place as Y+256); planes with
+		// Y bit9 != bit8 are hidden. SVNS=1: absolute screen position.
+		if (!svns && (((y >> 9) ^ (y >> 8)) & 1)) continue;
 		for (int line = minLine; line < maxLine; ++line) {
-			int pos = svns ? ((line - lineZero) & 0x1FF)
-			               : ((line + displayDelta) & 0xFF);
-			unsigned offset = unsigned(pos - int(y)) & 0x3FF;
+			unsigned offset = svns
+				// 9-bit signed screen line (the top border is negative)
+				? unsigned(((((line - lineZero) & 0x1FF) ^ 0x100) - 0x100) - int(y)) & 0x3FF
+				: unsigned(((line + displayDelta) & 0xFF) - int(y)) & 0xFF;
 			if (offset >= height) continue;
 
 			auto visibleIndex = spriteCount[line];

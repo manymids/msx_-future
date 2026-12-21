@@ -273,8 +273,12 @@ public:
 		}
 		if (!any) return;
 
+		// SCREEN8 (Graphic 7, not YJK) with EPAL=0: the fixed 16 sprite
+		// colors of the V9958, the palette set is ignored, translucency
+		// still works (data book 6.4.4/7.4.3/7.4.7, RTL 2026-11-14).
+		bool fixed16 = !extPaletteMode && (mode.getByte() == DisplayMode::GRAPHIC7);
 		auto put = [&](Pixel& dst, uint8_t index, uint8_t t) {
-			Pixel fg = paletteExt[index];
+			Pixel fg = fixed16 ? palette[index & 0x0F] : paletteExt[index];
 			dst = (t == 0) ? fg : blend(fg, dst, t);
 		};
 		for (int x = minX; x < maxX; ++x) {

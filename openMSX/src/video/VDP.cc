@@ -1163,8 +1163,9 @@ void VDP::changeRegisterV9968(uint8_t reg, uint8_t val, EmuTime time)
 	case 28: case 29: case 30: case 31:
 		return; // not implemented
 	case 25:
-		// SPS can only be written in extended mode.
-		if (!ext) val = uint8_t((val & 0x7F) | (controlRegs[25] & 0x80));
+		// SPS can only be written in extended mode, and not while the
+		// extended registers are locked (port #4 LockExtReg).
+		if (!ext || lockExtReg) val = uint8_t((val & 0x7F) | (controlRegs[25] & 0x80));
 		if ((val ^ controlRegs[25]) & 0x80) {
 			spriteChecker->sync(time);
 		}
@@ -1562,6 +1563,10 @@ uint8_t VDP::readStatusReg(uint8_t reg, EmuTime time)
 		if (reg != 0) return peekStatusReg(reg, time);
 		spriteChecker->sync(time);
 		spriteChecker->checkStatusEarly(time);
+		// V9968: while F=1, 5S reads as 0 (bit6 = 5S AND NOT F, data
+		// book chapter 4; RTL vdp_cpu_interface.v). The read clears it
+		// all the same.
+		if (isV9968() && (statusReg0 & 0x80)) return uint8_t(statusReg0 & ~0x40);
 		return statusReg0;
 	}();
 	switch (reg) {
@@ -1626,6 +1631,14 @@ uint8_t VDP::peekIO(uint16_t port, EmuTime time) const
 	if (isV9968() && ((port & 0x07) == 4)) {
 		// V9968 port #4 can be read without side effects.
 		return readPort4(time);
+	}
+	if (isV9968() && ((port & 0x07) == 1)) {
+		// V9968 status port: the value a read would return (5S reads
+		// as 0 while F=1, see readStatusReg()), without side effects.
+		uint8_t reg = controlRegs[15];
+		uint8_t v = peekStatusReg(reg, time);
+		if ((reg == 0) && (v & 0x80)) v &= uint8_t(~0x40);
+		return v;
 	}
 	// TODO not implemented
 	return 0xFF;

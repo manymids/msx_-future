@@ -13,7 +13,8 @@
 //     LFMC (0010): 1bpp font expansion CPU->VRAM.
 //     LFMM (0001): 1bpp font expansion VRAM->VRAM.
 // - FG4 (R#45 bit7, extended mode only): commands operate in Graphic 4
-//   format regardless of the screen mode.
+//   format regardless of the screen mode (in SCREEN0-4 only with the R#25
+//   CMD bit set, as in the RTL).
 // - XHR (R#45 bit6 in extended mode, MXC in compatible mode): LRMM treats
 //   pixels as vertically elongated.
 // - There is no expansion RAM (MXS/MXD select nothing).
@@ -334,9 +335,10 @@ void VDPCmdEngine::startV9968(EmuTime time)
 	bool ext = vdp.isV9968ExtMode();
 	bool fg4 = ext && (ARG & FG4);
 
-	// Commands only work in Graphic 4-7, in other modes when the R#25 CMD
-	// bit is set (scrMode == 4), or when FG4 is set.
-	if ((code == C_STOP) || ((scrMode < 0) && !fg4) ||
+	// Commands only work in Graphic 4-7, or in other modes when the R#25
+	// CMD bit is set (scrMode == 4). FG4 does not enable them in SCREEN0-4
+	// (RTL 2026-11-14, as the V9958; the data book says otherwise).
+	if ((code == C_STOP) || (scrMode < 0) ||
 	    (!ext && (code == one_of(C_LRMM, C_LFMC, C_LFMM)))) {
 		// STOP, or the new commands in compatible mode (act as STOP)
 		CMD = 0;
@@ -414,6 +416,8 @@ void VDPCmdEngine::startV9968(EmuTime time)
 		transfer = false;
 		status |= TR;
 		bitIdx = 0;
+		charDX = DX; // DX0, DY0: the end state is computed from them
+		charDY = DY;
 		break;
 	case C_LFMM:
 		fgColor = COL;
@@ -729,7 +733,17 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 			if ((ANX >= nxCount) || v9968OutX(nx)) {
 				// End of line: remaining bits of this byte are
 				// discarded, the next line starts with a new byte.
+				bool nxEnd = ANX >= nxCount;
 				if (nextLine(false)) {
+					// End state (RTL 2026-11-22, like LFMM): DY and
+					// NY keep their start values, DX moves to the
+					// next character (DX0 +/- NX), except when the
+					// last row was cut at the X edge.
+					DY = charDY;
+					NY = nyTotal & yMask;
+					if (nxEnd) {
+						DX = unsigned(int(charDX) + TX * int(nxCount)) & 0x1FF;
+					}
 					commandDone(limit);
 				}
 				break;
@@ -748,8 +762,14 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 		while (!calculator.limitReached()) {
 			EmuTime t0 = calculator.getTime(); // all accesses of this pixel happen at t0
 			if (bitIdx == 0) {
-				// read the next pattern byte
-				fontByte = vram.cmdReadWindow.readNP(fontAddr & 0x3FFFF);
+				// read the next pattern byte; the font address is a
+				// CPU-view address, interleaved like the CPU access in
+				// Graphic 6/7 without sprite mode 3 (RTL 2026-11-14)
+				unsigned fa = fontAddr & 0x3FFFF;
+				if (v9968Planar) {
+					fa = (fa & 0x20000) | ((fa & 1) << 16) | ((fa & 0x1FFFF) >> 1);
+				}
+				fontByte = vram.cmdReadWindow.readNP(fa);
 				fontAddr = (fontAddr + 1) & 0x3FFFF;
 				bitIdx = 8;
 				calculator.next(COST_FONT_BYTE);
@@ -768,6 +788,12 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 				delta = COST_LFMM.unit[ci] + COST_LFMM.line[ci];
 				++linesDone;
 				bool top = (TY < 0) && (DY == 0);
+				if (top && (linesDone < nyCount)) {
+					// The character is cut at Y=0: skip the font
+					// bytes of its invisible rows, the next one
+					// starts at its own first row (RTL 2026-11-15).
+					fontAddr = (fontAddr + (nyCount - linesDone)) & 0x3FFFF;
+				}
 				if ((linesDone >= nyCount) || top) {
 					// next character, starts again at the top line
 					linesDone = 0;

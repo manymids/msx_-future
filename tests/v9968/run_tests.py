@@ -141,6 +141,11 @@ def check_images(shotdir):
     tops = {img('spr_sps%d' % i).getpixel((32 + 102, 14 + 101 + 3)) for i in range(2, 6)}
     normal = img('spr_s16on').getpixel((32 + 2, r_on[0]))  # color of plane 0
     check('SPS changes the sprite priority', normal not in tops)
+    # SCREEN8 (EPAL=0) + sprite mode 3: fixed color 9 (blue), the palette
+    # set (3: entry 0x39 is red) is ignored
+    r, g, bl = img('spr_sc8_sp3').getpixel((32 + 108, 14 + 108))[:3]
+    check('SCREEN8 sprite mode 3: fixed 16 colors (color 9 = blue)',
+          bl > 150 and r < 80 and g < 80)
     # EPAL in Graphic 7: border (R#7) and pixels are palette entry 0x80
     b = img('basic_epal')
     check('G7 EPAL border color', b.getpixel((5, 5)) == (255, 0, 131))

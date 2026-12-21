@@ -6,6 +6,7 @@
 #include "ImGuiUtils.hh"
 
 #include "MSXMotherBoard.hh"
+#include "Renderer.hh"
 #include "SpriteChecker.hh"
 #include "SpriteConverter.hh"
 #include "VDP.hh"
@@ -152,15 +153,25 @@ void ImGuiSpriteViewer::paintMode3(VDP& vdp)
 	unsigned attBase = unsigned(vdp.getSpriteAttributeTableBase()) & ~0x1FFu;
 	unsigned patBase = unsigned(vdp.getSpritePatternTableBase());
 
+	// SCREEN8 with EPAL=0: the fixed 16 sprite colors, no palette sets
+	bool fixed16 = !vdp.isExtendedPalette() &&
+	               (vdp.getDisplayMode().getByte() == DisplayMode::GRAPHIC7);
 	ImGui::TextUnformatted("Sprite mode: 3 (V9968)");
 	ImGui::StrCat("Attribute table: 0x", hex_string<5>(attBase & vramMask),
 	              "   Pattern sheets: 0x", hex_string<5>(patBase & vramMask));
 	ImGui::StrCat("16 sprites/line, ",
 	              vdp.isSpritePriorityShuffle() ? "rotating priority (SPS), " : "",
 	              vdp.isSpriteNonR23() ? "not affected by R#23 (SVNS), " : "",
+	              fixed16 ? "fixed SCREEN8 colors (EPAL=0), " : "",
 	              vdp.spritesEnabled() ? "sprites enabled" : "sprites disabled");
 
 	auto color = [&](unsigned index) -> uint32_t {
+		if (fixed16) {
+			auto grb = Renderer::GRAPHIC7_SPRITE_PALETTE[index & 15];
+			auto e3 = [](unsigned v) { return (v << 5) | (v << 2) | (v >> 1); };
+			return e3((grb >> 4) & 7) | (e3((grb >> 8) & 7) << 8) |
+			       (e3(grb & 7) << 16) | 0xFF000000;
+		}
 		auto c = vdp.getPalette15(index);
 		auto e = [](unsigned v) { return (v << 3) | (v >> 2); };
 		return e((c >> 10) & 31) | (e((c >> 5) & 31) << 8) |
@@ -272,7 +283,12 @@ void ImGuiSpriteViewer::paintMode3(VDP& vdp)
 					static constexpr std::array<const char*, 4> tpStr = {"0%", "25%", "50%", "75%"};
 					ImGui::TableNextColumn(); ImGui::TextUnformatted(tpStr[a.tp]);
 					ImGui::TableNextColumn();
-					if (a.y == 216) ImGui::TextUnformatted("Y=216");
+					if (a.y == 216) {
+						ImGui::TextUnformatted("Y=216");
+					} else if (!vdp.isSpriteNonR23() && (((a.y >> 9) ^ (a.y >> 8)) & 1)) {
+						// SVNS=0: Y bit9 != bit8 is outside -256..255
+						ImGui::TextUnformatted("hidden");
+					}
 				});
 			}
 		});
