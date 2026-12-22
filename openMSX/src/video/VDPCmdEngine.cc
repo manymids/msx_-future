@@ -1815,6 +1815,7 @@ void VDPCmdEngine::reset(EmuTime time)
 		WEX = 0x1FF;
 		WEY = 0x7FF;
 		fontAddr = 0;
+		geoHmmv = false;
 	}
 
 	updateDisplayMode(vdp.getDisplayMode(), vdp.getCmdBit(), time);
@@ -2900,6 +2901,9 @@ void VDPCmdEngine::serialize(Archive& ar, unsigned version)
 		             "charDX",    charDX,
 		             "charDY",    charDY,
 		             "nyTotal",   nyTotal);
+	}
+	if (ar.versionAtLeast(version, 6) && v9968) {
+		ar.serialize("geoHmmv", geoHmmv);
 	}
 
 	if (ar.versionAtLeast(version, 4)) {

@@ -141,6 +141,13 @@ public:
 	  * Used by Geo3D to hand over its next command at the right time. */
 	[[nodiscard]] EmuTime getLastCommandEnd() const { return lastCmdEnd; }
 
+	/** V9968 + Geo3D: the registers that follow are written by the Geo3D
+	  * engine for an untextured face span (its fill_span tag, RTL
+	  * 2026-11-01). A horizontal LINE written that way in SCREEN 8 is
+	  * drawn as a one-row HMMV (same pixels and end state, HMMV speed).
+	  */
+	void setGeoFillSpan(bool span) { geoFillSpan = span; }
+
 	bool commandInProgress(EmuTime time) {
 		sync(time);
 		return status & CE;
@@ -359,8 +366,11 @@ private:
 	unsigned charDX{0};        // LFMM: X of the current character
 	unsigned charDY{0};        // LFMM: Y of the top line of the current character
 	unsigned nyTotal{0};       // number of lines (NY at start, 0 -> max)
+	bool geoFillSpan{false};   // Geo3D is writing a face span (fill_span tag)
+	bool geoHmmv{false};       // running LINE is drawn as a one-row HMMV
 };
-SERIALIZE_CLASS_VERSION(VDPCmdEngine, 5);
+// version 6: V9968 Geo3D face span drawn as HMMV (geoHmmv)
+SERIALIZE_CLASS_VERSION(VDPCmdEngine, 6);
 
 } // namespace openmsx
 

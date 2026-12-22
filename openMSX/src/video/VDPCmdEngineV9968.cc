@@ -373,6 +373,14 @@ void VDPCmdEngine::startV9968(EmuTime time)
 	ADX = DX;
 	ANX = 0;
 	linesDone = 0;
+	// Geo3D face span (RTL 2026-11-01, vdp_command.v w_geo_hmmv_start): a
+	// LINE with LOP=IMP written with the fill_span tag, in SCREEN 8 (not
+	// YJK), DX < 256, no FG4, MAJ=DIX=DIY=0 and NY=0, is drawn as a
+	// one-row HMMV of NX+1 bytes. Same pixels and end state as the LINE,
+	// only the speed differs.
+	geoHmmv = geoFillSpan && (CMD == 0x70) &&
+	          (vdp.getDisplayMode().getByte() == DisplayMode::GRAPHIC7) &&
+	          !(DX & 0x100) && !fg4 && !(ARG & (MAJ | DIX | DIY)) && (NY == 0);
 	nyTotal = NY ? NY : (ext ? 2048 : 1024);
 	phase = 0;
 
@@ -519,7 +527,9 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 		while (!calculator.limitReached()) {
 			EmuTime t0 = calculator.getTime(); // all accesses of this pixel happen at t0
 			v9968Pset(ADX, DY, COL, t0);
-			unsigned delta = COST_LINE.unit[ci];
+			// (Geo3D face span: one HMMV byte per pixel; the command
+			// ends at the last access, as a one-row HMMV)
+			unsigned delta = geoHmmv ? COST_HMMV.unit[ci] : COST_LINE.unit[ci];
 			if ((ARG & MAJ) == 0) {
 				// X-axis is the major direction.
 				ADX += TX;

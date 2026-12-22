@@ -62,6 +62,11 @@ public:
 		uint32_t ready = 0;        // producer clock (ec) at E_BUILD / D_SPAN
 
 		[[nodiscard]] bool isLrmm() const { return size == 19; }
+		// An untextured face span (the RTL's fill_span tag, geo3d_engine.v
+		// 'hfill', 2026-11-01): the VDP may draw it as a one-row HMMV.
+		// Kept in bytes[18], which a LINE does not use (so it is part of
+		// the saved state without a new layout; older states have 0).
+		[[nodiscard]] bool isFillSpan() const { return !isLrmm() && bytes[18]; }
 		// VDP register number for byte k, in the order the RTL writes them.
 		[[nodiscard]] unsigned regNum(unsigned k) const {
 			if (!isLrmm()) return 36 + k;

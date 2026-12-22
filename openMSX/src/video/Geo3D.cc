@@ -128,9 +128,13 @@ void Geo3D::issue(EmuTime time)
 {
 	uint32_t readyEc = core.peekCommand().ready;
 	const auto& c = core.nextCommand();
+	// the fill_span tag goes with the register writes (it matters for R#46)
+	auto& cmdEngine = vdp->getCmdEngine();
+	cmdEngine.setGeoFillSpan(c.isFillSpan());
 	for (unsigned k = 0; k < c.size; ++k) {
 		vdp->changeRegister(uint8_t(c.regNum(k)), c.bytes[k], time);
 	}
+	cmdEngine.setGeoFillSpan(false);
 	++issued;
 	lastReady = readyEc;
 	ready = nextReady;

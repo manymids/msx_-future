@@ -727,6 +727,7 @@ void Geo3DCore::renderFaces(bool texOn)
 				           uint8_t(dy & 0xFF), uint8_t(dy >> 8),
 				           uint8_t(nx & 0xFF), uint8_t((nx >> 8) & 7), 0, 0,
 				           vf.col, 0, uint8_t(0x70 | lop)};
+				c.bytes[18] = 1;             // fill_span (see isFillSpan())
 				c.ready = clk - 1;           // D_SPAN, before D_YNEXT
 				cmds.push_back(c);
 				continue;
