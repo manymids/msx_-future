@@ -8,7 +8,7 @@ name: CI (Linux / MinGW / Windows)
 
 on:
   push:
-    branches: [claude/sharp-dirac-36sp8i]
+    branches: [main]
     paths:
       - 'openMSX/**'
       - 'tests/arcl/**'
