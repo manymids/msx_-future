@@ -27,6 +27,7 @@ TODO:
 #include "VDPCmdEngine.hh"
 #include "VDPVRAM.hh"
 
+#include "BooleanSetting.hh"
 #include "EnumSetting.hh"
 #include "HardwareConfig.hh"
 #include "MSXCPU.hh"
@@ -43,6 +44,7 @@ TODO:
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <memory>
 
 namespace openmsx {
@@ -296,10 +298,25 @@ VDP::VDP(const DeviceConfig& config)
 	cmdTiming    .attach(*this);
 	tooFastAccess.attach(*this);
 	update(tooFastAccess); // handles both cmdTiming and tooFastAccess
+
+	if (isV9968()) {
+		// One setting for all V9968s of this machine (e.g. a V9968
+		// machine with the V9968 cartridge inserted as well).
+		v9968WaitSetting = getMotherBoard().getSharedStuff<BooleanSetting>(
+			"v9968_wait",
+			getCommandController(), "v9968_wait",
+			"V9968: hold the CPU with WAIT while the VDP handles an I/O "
+			"access, as the real V9968 cartridge does (matters when the "
+			"CPU runs faster than 3.58MHz). Off: every access is immediate.",
+			true);
+		v9968WaitSetting->attach(*this);
+		v9968WaitOn = v9968WaitSetting->getBoolean();
+	}
 }
 
 VDP::~VDP()
 {
+	if (v9968WaitSetting) v9968WaitSetting->detach(*this);
 	tooFastAccess.detach(*this);
 	cmdTiming    .detach(*this);
 	display      .detach(*this);
@@ -425,6 +442,7 @@ void VDP::powerUp(EmuTime time)
 
 void VDP::reset(EmuTime time)
 {
+	v9968Wait.reset();
 	syncVSync        .removeSyncPoint();
 	syncLineCountReset.removeSyncPoint();
 	syncDisplayStart .removeSyncPoint();
@@ -887,6 +905,35 @@ void VDP::writeIO(uint16_t port, uint8_t value, EmuTime time_)
 	}
 
 	assert(isInsideFrame(time));
+	if (v9968WaitOn) [[unlikely]] {
+		using K = V9968WaitModel::Kind;
+		auto kind = K::WRITE;
+		unsigned address = 0;
+		switch (port & 0x07) {
+		case 0:
+			kind = K::VRAM_WRITE;
+			address = v9968CpuVramAddr(vramPointer);
+			break;
+		case 1:
+			if (registerDataStored && !(value & 0xC0)) {
+				// 2nd byte setting a read address: read-ahead
+				kind = K::SET_READ;
+				address = v9968CpuVramAddr(((value << 8) | dataLatch) & 0x3FFF);
+			} else if (registerDataStored && (value & 0x80) &&
+			           ((value & 0x3F) == 44)) {
+				time = v9968HoldColorWrite(time);
+			}
+			break;
+		case 3:
+			if ((controlRegs[17] & 0x3F) == 44) {
+				time = v9968HoldColorWrite(time);
+			}
+			break;
+		default:
+			break;
+		}
+		time = v9968IoWait(time, kind, address);
+	}
 	if (isV9968() && ((port & 0x07) == 4)) {
 		// V9968 port #4: interrupt flag clear + LockExtReg
 		writePort4(value, time);
@@ -1243,6 +1290,57 @@ void VDP::setPalette(unsigned index, uint16_t grb, EmuTime time)
 		renderer->updatePalette(index, grb, time);
 		palette[index] = grb;
 	}
+}
+
+// V9968 WAIT (setting v9968_wait), see V9968WaitModel.hh.
+using V9968Clock = Clock<VDP::TICKS_PER_SECOND * 4>; // 85.9MHz
+
+unsigned VDP::v9968CpuVramAddr(unsigned pointer) const
+{
+	unsigned addr = (controlRegs[14] << 14) | (pointer & 0x3FFF);
+	if (displayMode.isPlanar()) {
+		// the cache sees the interleaved address (vdp.v)
+		addr = (addr & 0x20000) | (((addr << 16) | ((addr & 0x1FFFF) >> 1)) & 0x1FFFF);
+	}
+	return addr;
+}
+
+EmuTime VDP::v9968IoWait(EmuTime time, V9968WaitModel::Kind kind, unsigned address)
+{
+	// position in 85.9MHz clocks since the start of emulated time
+	static constexpr double CLK_UNITS = double(V9968Clock::duration(1).toUint64());
+	double exact = double(time.toUint64()) / CLK_UNITS;
+	auto iorq = V9968WaitModel::Clk(std::ceil(exact));
+	// After a jump of the emulated time line (e.g. a savestate from
+	// another session), never hold the CPU on stale state.
+	if (v9968Wait.busyFree > iorq + 100000 || v9968Wait.cacheFree > iorq + 100000) {
+		v9968Wait.reset();
+	}
+	bool display = isDisplayEnabled();
+	auto r = v9968Wait.access(iorq, kind, address, [&](auto) { return display; });
+
+	double clkPerT = double(VDP::TICKS_PER_SECOND * 4) / double(cpu.getActiveFreq());
+	unsigned states = V9968WaitModel::waitStates(exact, double(r.release), clkPerT);
+	if (states == 0) return time;
+	return cpu.isR800Active() ? cpu.waitCyclesR800(time, states)
+	                          : cpu.waitCyclesZ80(time, states);
+}
+
+EmuTime VDP::v9968HoldColorWrite(EmuTime time)
+{
+	uint8_t cmd = cmdEngine->peekCmdReg(14, time) >> 4; // R#46
+	if (cmd != one_of(0xB, 0xF, 0x2)) return time; // LMMC, HMMC, LFMC
+	// Bounded: one frame at most (a command can be stopped by the CPU
+	// only with a port access, which this one is).
+	static constexpr auto step = V9968Clock::duration(16);
+	EmuTime limit = time + VDPClock::duration(getTicksPerFrame());
+	while (time < limit) {
+		uint8_t st = cmdEngine->peekStatus2(time);
+		if (!(st & VDPCmdEngine::CE) || (st & VDPCmdEngine::TR)) break;
+		time += step;
+		cpu.wait(time);
+	}
+	return time;
 }
 
 void VDP::vramWrite(uint8_t value, EmuTime time)
@@ -1657,6 +1755,17 @@ uint8_t VDP::readIO(uint16_t port, EmuTime time_)
 	}
 
 	assert(isInsideFrame(time));
+
+	if (v9968WaitOn) [[unlikely]] {
+		using K = V9968WaitModel::Kind;
+		if ((port & 0x07) == 0) {
+			// returns the read-ahead byte, then reads ahead at the
+			// pointer
+			time = v9968IoWait(time, K::VRAM_READ, v9968CpuVramAddr(vramPointer));
+		} else {
+			time = v9968IoWait(time, K::READ, 0);
+		}
+	}
 
 	if (isV9968() && ((port & 0x07) == 4)) {
 		// V9968 port #4: interrupt status. Like any read, it aborts a
@@ -2136,6 +2245,11 @@ void VDP::updateDisplayMode(DisplayMode newMode, bool cmdBit, EmuTime time)
 
 void VDP::update(const Setting& setting) noexcept
 {
+	if (v9968WaitSetting && (&setting == v9968WaitSetting.get())) {
+		v9968WaitOn = v9968WaitSetting->getBoolean();
+		v9968Wait.reset();
+		return;
+	}
 	assert(&setting == one_of(&cmdTiming, &tooFastAccess));
 	(void)setting;
 	brokenCmdTiming    = cmdTiming    .getEnum();
@@ -2797,6 +2911,8 @@ void VDP::serialize(Archive& ar, unsigned serVersion)
 
 	if constexpr (Archive::IS_LOADER) {
 		renderer->reInit();
+		// The WAIT state only spans a few hundred ns and is not stored.
+		v9968Wait.reset();
 	}
 }
 INSTANTIATE_SERIALIZE_METHODS(VDP);

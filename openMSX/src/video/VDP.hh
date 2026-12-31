@@ -2,6 +2,7 @@
 #define VDP_HH
 
 #include "DisplayMode.hh"
+#include "V9968WaitModel.hh"
 #include "VideoSystemChangeListener.hh"
 #include "gl_vec.hh"
 
@@ -29,6 +30,7 @@ class Renderer;
 class VDPCmdEngine;
 class VDPVRAM;
 class MSXCPU;
+class BooleanSetting;
 class SpriteChecker;
 class Display;
 class RawFrame;
@@ -1142,6 +1144,17 @@ private:
 	void setVramBanks(uint8_t reg, uint8_t val, EmuTime time);
 	void changeRegisterCommon(uint8_t reg, uint8_t val, EmuTime time);
 	void writePort4(uint8_t value, EmuTime time);
+
+	/** V9968 with 'v9968_wait' on: holds the CPU (/WAIT) for as long as
+	  * the real V9968 does on this I/O access (see V9968WaitModel.hh).
+	  * Returns the time at which the access completes. */
+	[[nodiscard]] EmuTime v9968IoWait(EmuTime time, V9968WaitModel::Kind kind,
+	                                  unsigned address);
+	/** The VRAM address (as seen by the V9968 cache) for a VRAM pointer. */
+	[[nodiscard]] unsigned v9968CpuVramAddr(unsigned pointer) const;
+	/** R#44 write during LMMC/HMMC/LFMC while TR = 0: the V9968 holds it
+	  * until TR = 1 (vdp_cpu_interface.v, color_write_hold). */
+	[[nodiscard]] EmuTime v9968HoldColorWrite(EmuTime time);
 	[[nodiscard]] uint8_t readPort4(EmuTime time) const;
 	[[nodiscard]] DisplayMode calcDisplayMode() const;
 
@@ -1590,6 +1603,12 @@ private:
 	/** Cached CPU reference */
 	MSXCPU& cpu;
 	const uint8_t fixedVDPIOdelayCycles;
+
+	/** V9968: 'v9968_wait' (shared by all V9968s of the machine), its
+	  * cached value and the WAIT timing state. */
+	std::shared_ptr<BooleanSetting> v9968WaitSetting;
+	bool v9968WaitOn = false;
+	V9968WaitModel v9968Wait;
 };
 SERIALIZE_CLASS_VERSION(VDP, 15);
 

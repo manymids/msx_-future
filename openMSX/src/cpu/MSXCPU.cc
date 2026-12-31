@@ -339,6 +339,11 @@ EmuTime MSXCPU::waitCyclesR800(EmuTime time, unsigned cycles)
 	                 : r800->waitCycles(time, cycles);
 }
 
+unsigned MSXCPU::getActiveFreq() const
+{
+	return z80Active ? z80->getFreq() : r800->getFreq();
+}
+
 CPURegs& MSXCPU::getRegisters()
 {
 	if (z80Active) {

@@ -146,6 +146,8 @@ public:
 	void wait(EmuTime time);
 	EmuTime waitCyclesZ80(EmuTime time, unsigned cycles);
 	EmuTime waitCyclesR800(EmuTime time, unsigned cycles);
+	/** Clock frequency (Hz) of the CPU that is running now. */
+	[[nodiscard]] unsigned getActiveFreq() const;
 
 	[[nodiscard]] CPURegs& getRegisters();
 

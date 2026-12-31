@@ -416,6 +416,7 @@ openMSX は `openMSX/derived/*/bin/openmsx` のうち最も新しくビルドさ
 | `t_vram4m.tcl` | VRAM 4MB：R#28-30 の書き込み条件（互換モード・ロック・V58=1 でのクリア）、CPU のバンクと折り返し、HMMM/HMMV の転送元/転送先バンク、LFMM のフォントバンク、背景バンクの表示、スプライトバンク、セーブステート |
 | `t_sprite.tcl` | S16・SVNS・SPS（ロック中の書き込み無視）・S#0 の 5S と F・パレットセット・スプライトモード 3（SVNS=0 の周回の継ぎ目、SCREEN8 の固定色） |
 | `t_speed.tcl` | コマンド実行速度を RTL の実測値と比較 |
+| `t_wait.tcl` | WAIT（`v9968_wait`）：3.58MHz では変化なし、オフは Z80 本来の時間、28.6MHz/1GHz での OUT/IN の待ち時間、HMMC を TR を見ない OTIR で送ってもバイトが欠けない |
 | `t_sysctl.tcl` | System Controller と Config ROM |
 | `t_geo3d_imm.tcl` | Geo3D 即時モード（300 ベクトル） |
 | `t_vdp2.tcl` | 2 台目 VDP（`C-BIOS_MSX2+` + `HRA_V9968` + `geo3d88`、ポート #88-#8F、ビデオソース） |
@@ -442,6 +443,36 @@ vvp -n tbspeed.vvp +cmd=80 +nx=64 +ny=16 +hs=0 +slots=1 +mode=g4   # LMMV、通�
 
 `t_speed.tcl`（`run_tests.py` に含まれます）は openMSX 上の実行時間をこの実測値と比べます
 （LMMV/HMMV/LMMM/HMMM、通常・HS、表示中・ブランキング中、誤差 2% 以内）。
+
+### WAIT（VDP が CPU を待たせる）
+
+実機の V9968 Cartridge は、VDP のポート（#98〜#9C、カートリッジとしては #88〜#8C）への Z80 の I/O アクセスを、
+VDP が処理し終えるまで毎回 /WAIT で止めます（RTL `msx_slot.v`）。この時間を設定 `v9968_wait` で再現します。
+
+```
+set v9968_wait on    ;# 既定。実機と同じく CPU を待たせる
+set v9968_wait off   ;# 待たせない（以前の動作。CPU クロックを上げるとそのぶん速く動く）
+```
+
+- 3.58MHz の Z80 では VDP のほうが速いため、オンでもオフでも実行時間は同じです（I/O サイクルの中で間に合う）。
+  `z80_freq` を上げたときに効きます。
+- 待つ長さ（85.9MHz クロック、/IORQ から /WAIT 解除まで）: 書き込み 14、読み出し 9。
+  前の VRAM アクセス（#98 の読み書き、読み出しアドレス設定後の先読み）が終わっていなければ、その終わりまで延びます。
+  CPU の VRAM アクセスは 8 ライン（4 バイト/ライン）のキャッシュ（`vdp_command_cache.v`）を通り、
+  ヒットなら数クロック、ミスなら 16 クロック周期のメモリアクセスタイミングと SDRAM の読み出しを待ちます。
+- LMMC/HMMC/LFMC 実行中で TR=0 のときの R#44 書き込み（#99 直接・#9B 間接）は TR=1 まで保留されます
+  （`vdp_cpu_interface.v` の color_write_hold）。ただし今のコマンドエンジンはこの 3 コマンドの 1 バイトを即時に処理する
+  （TR がすぐ 1 に戻る）ため、現状ではこの保留はほとんど起きません。
+- モデル（`openMSX/src/video/V9968WaitModel.hh`）は、hra! 氏の未改変 RTL を同じ順序のアクセスで動かすベンチ
+  `tests/v9968/rtl/tb_cpu_wait.v` と、1 アクセスごとのクロック数が一致することを確かめています
+  （連続 VRAM 書き込み・読み出し、キャッシュ追い出し、アイドル時のフラッシュ、レジスタ・ステータス、表示中/ブランキング中）。
+
+```bash
+tests/v9968/rtl/wait_rtl_compare.sh <V9968_Cartridge>   # iverilog と g++ が必要
+```
+
+再現していないもの: コマンドエンジン自身のキャッシュ使用との競合、1 ラインに 1 回の VRAM リフレッシュ、
+表示中の BG/スプライト読み出しの正確なパターン（表示中はタイミング A をすべて表示が使うものとして扱います）。
 
 ### ARCL（MCP）
 
