@@ -1828,6 +1828,11 @@ void VDPCmdEngine::setCmdReg(uint8_t index, uint8_t value, EmuTime time)
 		cmdInProgressCallback.execute(index, value);
 	}
 	if (v9968) {
+		if ((index == 0x0C) && CMD && xferTimed) {
+			// a CPU transfer byte: TR = 0 until it is handled
+			xferTime = time;
+			status &= ~TR;
+		}
 		setCmdRegV9968(index, value);
 		if (index == 0x0E) {
 			CMD = value;
@@ -2901,6 +2906,14 @@ void VDPCmdEngine::serialize(Archive& ar, unsigned version)
 		             "charDX",    charDX,
 		             "charDY",    charDY,
 		             "nyTotal",   nyTotal);
+	}
+	if (ar.versionAtLeast(version, 7) && v9968) {
+		ar.serialize("xferTimed",      xferTimed,
+		             "xferFirst",      xferFirst,
+		             "xferEndPending", xferEndPending,
+		             "xferTime",       xferTime,
+		             "xferTr",         xferTr,
+		             "xferEnd",        xferEnd);
 	}
 	if (ar.versionAtLeast(version, 6) && v9968) {
 		ar.serialize("geoHmmv", geoHmmv);

@@ -909,6 +909,7 @@ void VDP::writeIO(uint16_t port, uint8_t value, EmuTime time_)
 		using K = V9968WaitModel::Kind;
 		auto kind = K::WRITE;
 		unsigned address = 0;
+		bool colorWrite = false;
 		switch (port & 0x07) {
 		case 0:
 			kind = K::VRAM_WRITE;
@@ -921,18 +922,19 @@ void VDP::writeIO(uint16_t port, uint8_t value, EmuTime time_)
 				address = v9968CpuVramAddr(((value << 8) | dataLatch) & 0x3FFF);
 			} else if (registerDataStored && (value & 0x80) &&
 			           ((value & 0x3F) == 44)) {
-				time = v9968HoldColorWrite(time);
+				colorWrite = true;
 			}
 			break;
 		case 3:
-			if ((controlRegs[17] & 0x3F) == 44) {
-				time = v9968HoldColorWrite(time);
-			}
+			colorWrite = (controlRegs[17] & 0x3F) == 44;
 			break;
 		default:
 			break;
 		}
 		time = v9968IoWait(time, kind, address);
+		// The VDP has the write by now; it holds it (and the CPU) until
+		// TR = 1.
+		if (colorWrite) time = v9968HoldColorWrite(time);
 	}
 	if (isV9968() && ((port & 0x07) == 4)) {
 		// V9968 port #4: interrupt flag clear + LockExtReg
@@ -1332,7 +1334,7 @@ EmuTime VDP::v9968HoldColorWrite(EmuTime time)
 	if (cmd != one_of(0xB, 0xF, 0x2)) return time; // LMMC, HMMC, LFMC
 	// Bounded: one frame at most (a command can be stopped by the CPU
 	// only with a port access, which this one is).
-	static constexpr auto step = V9968Clock::duration(16);
+	static constexpr auto step = V9968Clock::duration(2);
 	EmuTime limit = time + VDPClock::duration(getTicksPerFrame());
 	while (time < limit) {
 		uint8_t st = cmdEngine->peekStatus2(time);

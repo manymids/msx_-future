@@ -11,7 +11,11 @@
 //
 // Plusargs: +cmd=<R#46 value hex> +nx=<n> +ny=<n> +hs=<0|1> +slots=<1|2>
 //           +mode=<g4|g5|g6|g7>
+//           +feed=1  CPU transfer commands (LMMC, HMMC, LFMC): R#44 is
+//                    written 'feedgap' clocks after TR goes to 1 (default 1)
 // Prints: "CLOCKS <n>" from the R#46 write to CE = 0 (85.9MHz clocks).
+// With +feed=1 also "BYTE <i> <n>": clocks from the i-th R#44 write to TR = 1
+// (i = 0: from the R#46 write).
 `timescale 1ns/1ps
 module tb_cmd_speed;
 	reg clk = 0, rst = 1;
@@ -20,7 +24,7 @@ module tb_cmd_speed;
 	reg        wr = 0;
 	reg  [5:0] num = 0;
 	reg  [7:0] data = 0;
-	wire       ce;
+	wire       ce, tr;
 
 	wire [17:0] ca;
 	wire        cv, cr, cw, crde, cfs, cfe;
@@ -44,7 +48,7 @@ module tb_cmd_speed;
 		.cache_vram_rdata_en(crde), .cache_flush_start(cfs), .cache_flush_end(cfe),
 		.register_write(wr), .register_num(num), .register_data(data),
 		.clear_border_detect(1'b0), .read_color(1'b0),
-		.status_command_execute(ce), .status_border_detect(), .status_transfer_ready(),
+		.status_command_execute(ce), .status_border_detect(), .status_transfer_ready(tr),
 		.status_color(), .status_border_position(),
 		.screen_mode(screen_mode), .vram_interleave(1'b0), .reg_text_back_color(8'd0),
 		.reg_command_enable(1'b1), .reg_command_high_speed_mode(hs_r),
@@ -100,7 +104,7 @@ module tb_cmd_speed;
 		end
 	endtask
 
-	integer i, nx, ny, cmd;
+	integer i, nx, ny, cmd, feed, feedgap, nbytes, tw;
 	real t0, t1;
 	reg [8*8-1:0] mode;
 	initial begin
@@ -128,12 +132,32 @@ module tb_cmd_speed;
 		reg_wr(44, 8'h05); reg_wr(45, 0);
 		// LRMM: unit vector, whole window
 		reg_wr(47, 0); reg_wr(48, 1); reg_wr(49, 0); reg_wr(50, 0);
+		if (!$value$plusargs("feed=%d", feed)) feed = 0;
+		if (!$value$plusargs("feedgap=%d", feedgap)) feedgap = 1;
 		@(negedge clk); wr = 1; num = 46; data = cmd[7:0]; t0 = $realtime;
 		@(negedge clk); wr = 0;
 		@(negedge clk);
+		if (feed) begin
+			nbytes = 0;
+			tw = 1;
+			while (ce) begin
+				if (tr) begin
+					$display("BYTE %0d %0d", nbytes, tw);
+					repeat (feedgap - 1) @(negedge clk);
+					@(negedge clk); wr = 1; num = 44; data = nbytes[7:0] ^ 8'h5A;
+					@(negedge clk); wr = 0;
+					nbytes = nbytes + 1;
+					tw = 1;
+				end else begin
+					@(negedge clk);
+					tw = tw + 1;
+				end
+			end
+		end
 		while (ce) @(negedge clk);
 		t1 = $realtime;
 		$display("CLOCKS %0d", $rtoi((t1 - t0) / 11.64 + 0.5));
+		repeat (2) @(negedge clk);
 		$finish;
 	end
 endmodule

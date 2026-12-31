@@ -416,7 +416,7 @@ openMSX は `openMSX/derived/*/bin/openmsx` のうち最も新しくビルドさ
 | `t_vram4m.tcl` | VRAM 4MB：R#28-30 の書き込み条件（互換モード・ロック・V58=1 でのクリア）、CPU のバンクと折り返し、HMMM/HMMV の転送元/転送先バンク、LFMM のフォントバンク、背景バンクの表示、スプライトバンク、セーブステート |
 | `t_sprite.tcl` | S16・SVNS・SPS（ロック中の書き込み無視）・S#0 の 5S と F・パレットセット・スプライトモード 3（SVNS=0 の周回の継ぎ目、SCREEN8 の固定色） |
 | `t_speed.tcl` | コマンド実行速度を RTL の実測値と比較 |
-| `t_wait.tcl` | WAIT（`v9968_wait`）：3.58MHz では変化なし、オフは Z80 本来の時間、28.6MHz/1GHz での OUT/IN の待ち時間、HMMC を TR を見ない OTIR で送ってもバイトが欠けない |
+| `t_wait.tcl` | WAIT（`v9968_wait`）：3.58MHz では変化なし、オフは Z80 本来の時間、28.6MHz/1GHz での OUT/IN の待ち時間、LMMC/HMMC/LFMC を TR を見ない OTIR で送っても欠けず RTL と同じ時間 |
 | `t_sysctl.tcl` | System Controller と Config ROM |
 | `t_geo3d_imm.tcl` | Geo3D 即時モード（300 ベクトル） |
 | `t_vdp2.tcl` | 2 台目 VDP（`C-BIOS_MSX2+` + `HRA_V9968` + `geo3d88`、ポート #88-#8F、ビデオソース） |
@@ -461,14 +461,22 @@ set v9968_wait off   ;# 待たせない（以前の動作。CPU クロックを�
   CPU の VRAM アクセスは 8 ライン（4 バイト/ライン）のキャッシュ（`vdp_command_cache.v`）を通り、
   ヒットなら数クロック、ミスなら 16 クロック周期のメモリアクセスタイミングと SDRAM の読み出しを待ちます。
 - LMMC/HMMC/LFMC 実行中で TR=0 のときの R#44 書き込み（#99 直接・#9B 間接）は TR=1 まで保留されます
-  （`vdp_cpu_interface.v` の color_write_hold）。ただし今のコマンドエンジンはこの 3 コマンドの 1 バイトを即時に処理する
-  （TR がすぐ 1 に戻る）ため、現状ではこの保留はほとんど起きません。
+  （`vdp_cpu_interface.v` の color_write_hold）。オンのときはこの 3 コマンドも RTL の速さで動きます
+  （1 バイトを受けてから TR=1 に戻るまで、通常モード・表示中・SCREEN5 で HMMC 168、LMMC 約 340、LFMC 約 91 クロック。
+  `tb_cmd_speed.v +feed=1` で測った値）。TR を見ずに OTIR で送っても 1 バイトも欠けず、時間は RTL（`tests/v9968/rtl/tb_cpu_xfer.v`、
+  Z80 のアクセスを msx_slot から vdp_command まで通したもの）と 4% 以内で一致します。
+  オフのときは以前のまま（3 コマンドは 1 バイトを即時に処理し、TR は 1 のまま）。
 - モデル（`openMSX/src/video/V9968WaitModel.hh`）は、hra! 氏の未改変 RTL を同じ順序のアクセスで動かすベンチ
   `tests/v9968/rtl/tb_cpu_wait.v` と、1 アクセスごとのクロック数が一致することを確かめています
   （連続 VRAM 書き込み・読み出し、キャッシュ追い出し、アイドル時のフラッシュ、レジスタ・ステータス、表示中/ブランキング中）。
 
 ```bash
 tests/v9968/rtl/wait_rtl_compare.sh <V9968_Cartridge>   # iverilog と g++ が必要
+# CPU 転送コマンド（例: HMMC 通常モード 64x8 を OTIR で）
+V=<V9968_Cartridge>/fpga/V9968_Cartridge_TangNano20K/src
+iverilog -g2012 -o x.vvp tests/v9968/rtl/tb_cpu_xfer.v $V/msx_slot/msx_slot.v \
+    $V/v9968/vdp_cpu_interface.v $V/v9968/vdp_command_cache.v $V/v9968/vdp_vram_interface.v $V/v9968/vdp_command.v
+vvp -n x.vvp +cmd=F0 +nx=64 +ny=8 +hs=0 +bytes=255     # XFER <R#46 から CE=0 までのクロック数>
 ```
 
 再現していないもの: コマンドエンジン自身のキャッシュ使用との競合、1 ラインに 1 回の VRAM リフレッシュ、

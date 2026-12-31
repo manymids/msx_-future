@@ -1155,6 +1155,11 @@ private:
 	/** R#44 write during LMMC/HMMC/LFMC while TR = 0: the V9968 holds it
 	  * until TR = 1 (vdp_cpu_interface.v, color_write_hold). */
 	[[nodiscard]] EmuTime v9968HoldColorWrite(EmuTime time);
+public:
+	/** V9968: 'v9968_wait' is on (also enables the RTL speed of the CPU
+	  * transfer commands LMMC/HMMC/LFMC in the command engine). */
+	[[nodiscard]] bool isV9968WaitOn() const { return v9968WaitOn; }
+private:
 	[[nodiscard]] uint8_t readPort4(EmuTime time) const;
 	[[nodiscard]] DisplayMode calcDisplayMode() const;
 

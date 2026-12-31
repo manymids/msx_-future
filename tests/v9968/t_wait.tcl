@@ -8,8 +8,8 @@ source [file join [file dirname [info script]] lib.tcl]
 #  - off: the time is exactly the Z80's own (no wait states), as before.
 #  - on, faster CPU: each OUT to #98 takes the RTL's 14 clocks (85.9MHz)
 #    from /IORQ to /WAIT high at least; reads miss the cache every 4 bytes.
-#  - on: an HMMC fed with OTIR to #9B without polling TR loses no byte at
-#    1GHz (the R#44 write is held until TR = 1); off: bytes are lost.
+#  - on: LMMC/HMMC/LFMC fed with OTIR to #9B without polling TR take the
+#    RTL's time and lose no byte (the R#44 write is held until TR = 1).
 # The model itself is compared clock by clock with the RTL by
 # rtl/tb_cpu_wait.v + rtl/wait_model_replay.cc (README).
 
@@ -159,45 +159,137 @@ step {
 	}}}
 }
 
-# --- 4. HMMC fed without polling TR --------------------------------------
-proc hmmc_case {w} {
+# --- 4. CPU transfer commands fed by OTIR #9B without polling TR -------
+# With v9968_wait on, the command engine has the RTL's speed for
+# LMMC/HMMC/LFMC (TR = 0 while it handles a byte) and the R#44 write is
+# held until TR = 1, so no byte is lost. At normal speed the command sets
+# the pace: the time must be within 4% of the RTL (rtl/tb_cpu_xfer.v: the
+# same accesses on msx_slot + vdp_cpu_interface + vdp_command + cache).
+# In high speed mode a byte takes the VDP only 3 (HMMC) or ~10 (LMMC)
+# clocks, less than an OUT needs, so the OUTs set the pace (as OTIR #98).
+# Off: the old behaviour (every byte taken at once).
+# {name R#20 cmd NX NY cpu_bytes first_from_R44 RTL_clocks}
+# (RTL_clocks 0: high speed, 14-18 clocks per byte)
+set ::xfer_cases {
+	{"HMMC normal" 0x00 0xF0 64 8 255 1 43222}
+	{"HMMC HS"     0x01 0xF0 64 8 255 1 0}
+	{"LMMC normal" 0x00 0xB0 32 4 127 1 43622}
+	{"LMMC HS"     0x01 0xB0 32 4 127 1 0}
+	{"LFMC"        0x00 0x20 64 8  64 0 6166}
+}
+proc xfer_data {i} { expr {($i * 7 + 3) & 0xFF} }
+proc xfer_case {c w} {
+	lassign $c name r20 cmd nx ny nb first rtl
 	freq 1000000000; set ::v9968_wait $w
-	vfill 0x00000 0x400 0x00
+	vreg 20 $r20
+	vfill 0x00000 0x800 0x00
 	for {set i 0} {$i < 256} {incr i} {
-		debug write memory [expr {0xD000 + $i}] [expr {($i * 7 + 3) & 0xFF}]
+		debug write memory [expr {0xD000 + $i}] [xfer_data $i]
 	}
-	# HMMC DX=0 DY=0 NX=64 NY=8 (SCREEN 5: 32 bytes x 8 lines)
-	foreach {r v} {36 0 37 0 38 0 39 0 40 64 41 0 42 8 43 0 45 0} { vreg $r $v }
-	vreg 44 3       ;# first byte
-	vreg 46 0xF0
+	foreach {r v} [list 36 0 37 0 38 0 39 0 40 $nx 41 0 42 $ny 43 0 45 0] { vreg $r $v }
+	vreg 12 0x00
+	vreg 44 [expr {$first ? [xfer_data 0] : 0x0F}]
 	vreg 17 0xAC    ;# indirect R#44, no auto increment
-	# C000 LD HL,#D001 / LD BC,#FF9B / OTIR / JR $
-	prog [list 0x21 0x01 0xD0 0x01 0x9B 0xFF 0xED 0xB3 0x18 0xFE]
-	run_prog [list apply {{w d} {
-		set ::hmmc_clk [per_byte $d]
-		after time 0.003 [list apply {{w} {
-			set bad 0
-			for {set y 0} {$y < 8} {incr y} {
-				for {set x 0} {$x < 32} {incr x} {
-					set i [expr {$y * 32 + $x}]
-					set got [debug read VRAM [expr {$y * 128 + $x}]]
-					if {$got != (($i * 7 + 3) & 0xFF)} { incr bad }
-				}
-			}
-			if {$w eq "on"} {
-				if {$bad == 0} { pass [format "1GHz HMMC by OTIR #9B, wait on: all 256 bytes, %.0f clocks per byte" $::hmmc_clk] } \
-				else { fail "1GHz HMMC by OTIR #9B, wait on: $bad of 256 bytes wrong" }
-			} else {
-				# documents the old behaviour: the CPU outruns TR
-				puts stderr [format "INFO 1GHz HMMC by OTIR #9B, wait off: %d of 256 bytes differ, %.1f clocks per byte" $bad $::hmmc_clk]
-			}
+	set from [expr {$first ? 0xD001 : 0xD000}]
+	# C000 LD HL,from / LD BC,nb:#9B / OTIR / JR $
+	prog [list 0x21 [expr {$from & 0xFF}] [expr {$from >> 8}] 0x01 0x9B $nb 0xED 0xB3 0x18 0xFE]
+	set ::xt0 [machine_info time]
+	vreg 46 $cmd
+	reg pc 0xC000
+	xfer_poll $c $w
+}
+proc xfer_poll {c w} {
+	if {[sreg 2] & 1} {
+		if {[machine_info time] - $::xt0 > 0.1} {
+			fail "[lindex $c 0], wait $w: command did not end"
 			vreg 46 0x00
 			next_step
-		}} $w]
-	}} $w]
+			return
+		}
+		after time 0.0000005 [list xfer_poll $c $w]
+		return
+	}
+	lassign $c name r20 cmd nx ny nb first rtl
+	set clk [expr {([machine_info time] - $::xt0) * $::CLK}]
+	# the pixels: HMMC bytes, LMMC low nibbles (SCREEN 5)
+	set bad 0
+	if {$cmd == 0xF0} {
+		for {set i 0} {$i < $nb + 1} {incr i} {
+			set a [expr {($i / ($nx / 2)) * 128 + $i % ($nx / 2)}]
+			if {[debug read VRAM $a] != [xfer_data $i]} { incr bad }
+		}
+	} elseif {$cmd == 0xB0} {
+		for {set i 0} {$i < $nb + 1} {incr i} {
+			set x [expr {$i % $nx}]; set y [expr {$i / $nx}]
+			set b [debug read VRAM [expr {$y * 128 + $x / 2}]]
+			set p [expr {($x & 1) ? ($b & 0x0F) : ($b >> 4)}]
+			if {$p != ([xfer_data $i] & 0x0F)} { incr bad }
+		}
+	}
+	if {$w eq "on" && $rtl > 0} {
+		set err [expr {abs($clk - $rtl) / double($rtl)}]
+		if {$bad == 0 && $err < 0.04} {
+			pass [format "1GHz %s by OTIR #9B, wait on: %.0f clocks (RTL %d), no byte lost" $name $clk $rtl]
+		} else {
+			fail [format "1GHz %s by OTIR #9B, wait on: %.0f clocks (RTL %d), %d bytes wrong" $name $clk $rtl $bad]
+		}
+	} elseif {$w eq "on"} {
+		set pb [expr {$clk / double($nb)}]
+		if {$bad == 0 && $pb >= 14 && $pb <= 18} {
+			pass [format "1GHz %s by OTIR #9B, wait on: %.1f clocks per byte (OUT pace), no byte lost" $name $pb]
+		} else {
+			fail [format "1GHz %s by OTIR #9B, wait on: %.1f clocks per byte, %d bytes wrong" $name $pb $bad]
+		}
+	} else {
+		if {$bad == 0 && $clk < 1000} {
+			pass [format "1GHz %s by OTIR #9B, wait off: %.0f clocks (old, immediate)" $name $clk]
+		} else {
+			fail [format "1GHz %s by OTIR #9B, wait off: %.0f clocks, %d bytes wrong" $name $clk $bad]
+		}
+	}
+	vreg 20 0x00
+	next_step
 }
-step {hmmc_case on}
-step {hmmc_case off}
+foreach c $::xfer_cases {
+	step [list xfer_case $c on]
+}
+step [list xfer_case [lindex $::xfer_cases 0] off]
+step [list xfer_case [lindex $::xfer_cases 2] off]
+
+# --- 4b. a program that polls TR at 3.58MHz still gets every byte ---------
+step {
+	freq 3579545; set ::v9968_wait on
+	vreg 20 0x00
+	vfill 0x00000 0x400 0x00
+	for {set i 0} {$i < 64} {incr i} {
+		debug write memory [expr {0xD000 + $i}] [xfer_data $i]
+	}
+	foreach {r v} {36 0 37 0 38 0 39 0 40 16 41 0 42 8 43 0 45 0} { vreg $r $v }
+	vreg 44 [xfer_data 0]
+	vreg 15 2       ;# S#2
+	vreg 17 0xAC
+	# C000 LD HL,#D001 / LD B,63
+	# C005 IN A,(#99) / RLCA / JR NC,C005 / LD A,(HL) / OUT (#9B),A
+	# C00D INC HL / DJNZ C005 / C010 (bp) JR $
+	prog [list 0x21 0x01 0xD0 0x06 63 \
+	           0xDB 0x99 0x07 0x30 0xFB 0x7E 0xD3 0x9B \
+	           0x23 0x10 0xF5 0x18 0xFE]
+	set ::xt0 [machine_info time]
+	vreg 46 0xF0
+	reg pc 0xC000
+	after time 0.005 {
+		set bad 0
+		for {set i 0} {$i < 64} {incr i} {
+			set a [expr {($i / 8) * 128 + $i % 8}]
+			if {[debug read VRAM $a] != [xfer_data $i]} { incr bad }
+		}
+		set ce [expr {[sreg 2] & 1}]
+		vreg 15 0
+		if {$bad == 0 && !$ce} { pass "3.58MHz HMMC polling TR, wait on: all 64 bytes" } \
+		else { fail "3.58MHz HMMC polling TR, wait on: $bad bytes wrong, CE=$ce" }
+		next_step
+	}
+}
 
 # --- 5. back to defaults ----------------------------------------------------
 step {

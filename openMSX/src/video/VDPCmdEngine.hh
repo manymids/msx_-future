@@ -259,6 +259,8 @@ private:
 	// emulated by one generic (per-pixel) implementation.
 	void setCmdRegV9968(uint8_t index, uint8_t value);
 	[[nodiscard]] uint8_t peekCmdRegV9968(uint8_t index) const;
+	bool xferStep(EmuTime limit, unsigned ci, const struct V9968XferCost& cost);
+	void xferHandled(bool done, unsigned ci, const struct V9968XferCost& cost);
 	void startV9968(EmuTime time);
 	void executeV9968(EmuTime limit);
 	[[nodiscard]] unsigned v9968Addr(unsigned x, unsigned y) const;
@@ -368,9 +370,19 @@ private:
 	unsigned nyTotal{0};       // number of lines (NY at start, 0 -> max)
 	bool geoFillSpan{false};   // Geo3D is writing a face span (fill_span tag)
 	bool geoHmmv{false};       // running LINE is drawn as a one-row HMMV
+	// LMMC/HMMC/LFMC at the RTL's speed (only with 'v9968_wait' on):
+	// TR is 0 from a byte (R#44 write, or the command start) until the
+	// engine has handled it.
+	bool xferTimed{false};     // this command runs with RTL timing
+	bool xferFirst{false};     // next byte is the one taken at the start
+	bool xferEndPending{false}; // last byte handled, CE goes low at xferEnd
+	EmuTime xferTime{EmuTime::zero()}; // time of the byte being handled
+	EmuTime xferTr{EmuTime::zero()};   // TR goes to 1 at this time
+	EmuTime xferEnd{EmuTime::zero()};  // see xferEndPending
 };
 // version 6: V9968 Geo3D face span drawn as HMMV (geoHmmv)
-SERIALIZE_CLASS_VERSION(VDPCmdEngine, 6);
+// version 7: V9968 LMMC/HMMC/LFMC transfer timing (xfer*)
+SERIALIZE_CLASS_VERSION(VDPCmdEngine, 7);
 
 } // namespace openmsx
 

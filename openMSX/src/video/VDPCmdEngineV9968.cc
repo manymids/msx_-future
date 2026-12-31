@@ -110,6 +110,24 @@ static constexpr V9968Cost COST_LFMM  = {{ 133,  115, 133, 115}, {150, 113, 150,
 static constexpr uint16_t COST_FONT_BYTE = 80;
 static constexpr uint16_t COST_START = 200; // R#46 write to the first access
 
+// CPU transfer commands (only with 'v9968_wait' on), measured on the RTL
+// with tb_cmd_speed.v +feed=1 (R#44 written as soon as TR = 1), in tenths of
+// a clock: from the start / an R#44 write to TR = 1, and from the last R#44
+// write to CE = 0. Index: {normal + display, normal + blanking, HS + display,
+// HS + blanking}; 'unit' is the average over 4 lines of 64 pixels, with the
+// cache line and line changes. LMMC and LFMC are slower in 8 bits per pixel
+// modes (one cache line holds fewer pixels).
+struct V9968XferCost { std::array<uint16_t, 4> first, unit, unit8, end; };
+static constexpr V9968XferCost XFER_LMMC = {
+	{3500, 3500, 210, 210}, {3398, 3391, 124, 107}, {3458, 3421, 145, 127},
+	{1310,  670, 1340, 700}};
+static constexpr V9968XferCost XFER_HMMC = {
+	{1690, 1690,  40,  40}, {1680, 1680,  30,  30}, {1680, 1680,  30,  30},
+	{1270,  630, 1200, 650}};
+static constexpr V9968XferCost XFER_LFMC = { // HS does not change LFMC
+	{   0,    0,   0,   0}, { 913,  851, 913, 851}, {1233, 1091, 1233, 1091},
+	{1250,  690, 1250, 690}};
+
 using CmdClock10 = Clock<VDP::TICKS_PER_SECOND * 4 * 10>; // tenths of 85.9MHz
 
 /** Advances the command engine's time by measured costs. */
@@ -445,6 +463,22 @@ void VDPCmdEngine::startV9968(EmuTime time)
 		lrmmX2 = lrmmX;
 		lrmmY2 = lrmmY;
 	}
+	xferTimed = (code == one_of(C_LMMC, C_HMMC, C_LFMC)) &&
+	            vdp.isV9968WaitOn() && !vdp.getBrokenCmdTiming();
+	xferEndPending = false;
+	if (xferTimed) {
+		xferTime = time;
+		xferTr = time;
+		if (code == C_LFMC) {
+			// waits for the CPU's first byte: TR = 1 after 2 clocks,
+			// sooner than any CPU access can see it
+			xferFirst = false;
+		} else {
+			// the byte in R#44 is the first one
+			status &= ~TR;
+			xferFirst = true;
+		}
+	}
 	(void)startDelta; // V9938 timing, not used for the V9968
 	{
 		unsigned ci = (vdp.isHighSpeedCmd() ? 2 : 0) + (vdp.isDisplayEnabled() ? 0 : 1);
@@ -453,6 +487,43 @@ void VDPCmdEngine::startV9968(EmuTime time)
 		engineTime = s.getTime();
 	}
 	setStatusChangeTime(EmuTime::zero()); // will be refined while executing
+}
+
+bool VDPCmdEngine::xferStep(EmuTime limit, unsigned ci, const V9968XferCost& cost)
+{
+	// Returns true when there is nothing to do yet.
+	(void)cost;
+	(void)ci;
+	if (xferEndPending) {
+		if (limit >= xferTr) status |= TR;
+		if (limit >= xferEnd) {
+			xferEndPending = false;
+			commandDone(xferEnd);
+		}
+		return true;
+	}
+	if (!transfer) {
+		if (!(status & TR) && (limit >= xferTr)) status |= TR;
+		return true;
+	}
+	return false; // handle the byte now
+}
+
+void VDPCmdEngine::xferHandled(bool done, unsigned ci, const V9968XferCost& cost)
+{
+	bool eightBit = (v9968Fmt == FMT_G7) || (v9968Fmt == FMT_NB);
+	if (done) {
+		// TR goes back to 1 almost at once, CE when the cache is
+		// written back
+		xferEndPending = true;
+		xferTr = xferTime + CmdClock10::duration(30);
+		xferEnd = xferTime + CmdClock10::duration(cost.end[ci]);
+	} else {
+		unsigned t = xferFirst ? cost.first[ci]
+		           : eightBit ? cost.unit8[ci] : cost.unit[ci];
+		xferTr = xferTime + CmdClock10::duration(t);
+	}
+	xferFirst = false;
 }
 
 void VDPCmdEngine::executeV9968(EmuTime limit)
@@ -701,6 +772,7 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 
 	case C_LMMC:
 	case C_HMMC: {
+		if (xferTimed && xferStep(limit, ci, (code == C_HMMC) ? XFER_HMMC : XFER_LMMC)) break;
 		if (!transfer) return;
 		bool isByte = (code == C_HMMC);
 		unsigned nxCount = isByte
@@ -712,16 +784,21 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 		} else {
 			v9968Pset(ADX, DY, COL, limit);
 		}
-		// Execution is emulated as instantaneous (see executeLmmc()).
+		// Execution is emulated as instantaneous (see executeLmmc()),
+		// with 'xferTimed' TR stays 0 for the RTL's time.
 		transfer = false;
 		++ANX;
 		int nx = int(ADX) + step;
+		bool done = false;
 		if ((ANX >= nxCount) || v9968OutX(nx)) {
-			if (nextLine(false)) {
-				commandDone(limit);
-			}
+			done = nextLine(false);
 		} else {
 			ADX = unsigned(nx);
+		}
+		if (xferTimed) {
+			xferHandled(done, ci, isByte ? XFER_HMMC : XFER_LMMC);
+		} else if (done) {
+			commandDone(limit);
 		}
 		nextAccessSlot(limit); // inaccurate, but avoid assert
 		break;
@@ -730,11 +807,13 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 	case C_LFMC: {
 		// Each byte written to R#44 holds 8 dots (MSB first): 1 = the
 		// foreground color (R#44 at command start), 0 = R#12.
+		if (xferTimed && xferStep(limit, ci, XFER_LFMC)) break;
 		if (!transfer) return;
 		unsigned nxCount = NX ? NX : 512;
 		uint8_t bg = vdp.peekRegister(12, limit);
 		uint8_t pattern = COL;
 		transfer = false;
+		bool lfmcDone = false;
 		for (int bit = 7; bit >= 0; --bit) {
 			uint8_t src = (pattern & (1 << bit)) ? fgColor : bg;
 			v9968Pset(ADX, DY, src, limit);
@@ -754,11 +833,16 @@ void VDPCmdEngine::executeV9968(EmuTime limit)
 					if (nxEnd) {
 						DX = unsigned(int(charDX) + TX * int(nxCount)) & 0x1FF;
 					}
-					commandDone(limit);
+					lfmcDone = true;
 				}
 				break;
 			}
 			ADX = unsigned(nx);
+		}
+		if (xferTimed) {
+			xferHandled(lfmcDone, ci, XFER_LFMC);
+		} else if (lfmcDone) {
+			commandDone(limit);
 		}
 		nextAccessSlot(limit); // inaccurate, but avoid assert
 		break;
