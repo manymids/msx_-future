@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -51,9 +52,100 @@ static constexpr int MAX_MACRO_STEPS = 256;
 static constexpr int MAX_MACRO_FRAMES = 60 * 60 * 10; // ten minutes
 static constexpr int MAX_SCREENSHOT_PIXELS = 2048 * 2048;
 
+static constexpr const char* MACHINE = "msx";
+static constexpr const char* ARCL_SPEC = "0.6";
+
+// A tool failure (spec 12.1): 'code' is one of bad_argument, unknown_key,
+// layer_disabled, limit_exceeded, unsupported, not_found, path_denied, busy,
+// internal.
 struct ArclError : std::runtime_error {
-	using std::runtime_error::runtime_error;
+	explicit ArclError(const std::string& msg, std::string code_ = "bad_argument")
+		: std::runtime_error(msg), code(std::move(code_)) {}
+	std::string code;
 };
+
+// Read access to a member of a Json that is not const (the non-const
+// operator[] would add the key).
+static const Json& at(const Json& j, std::string_view key)
+{
+	return j[key];
+}
+
+static Json errorObject(std::string_view code, std::string_view message)
+{
+	Json e = Json::object();
+	e["code"] = std::string(code);
+	e["message"] = std::string(message);
+	return e;
+}
+
+// "0x" + lower-case hex (spec 12.4), at least 'digits' digits
+static std::string hex0x(unsigned v, int digits)
+{
+	char buf[24];
+	snprintf(buf, sizeof(buf), "0x%0*x", digits, v);
+	return buf;
+}
+
+// lower-case hex without prefix (byte strings)
+static std::string hexByte(unsigned v)
+{
+	char buf[8];
+	snprintf(buf, sizeof(buf), "%02x", v & 0xFF);
+	return buf;
+}
+
+// JSON-Schema type check of the arguments that the schema names (only the
+// forms used by the schemas in this file). Arguments the schema does not
+// name are not checked (deprecated aliases).
+static bool typeMatches(std::string_view t, const Json& v)
+{
+	if (t == "integer") return v.isInt() || (v.isNumber() && v.getDouble() == std::floor(v.getDouble()));
+	if (t == "number") return v.isNumber();
+	if (t == "string") return v.isString();
+	if (t == "boolean") return v.isBool();
+	if (t == "object") return v.isObject();
+	if (t == "array") return v.isArray();
+	if (t == "null") return v.isNull();
+	return true;
+}
+
+static std::optional<std::string> checkArgTypes(const Json& schema, const Json& args)
+{
+	const auto& props = schema["properties"];
+	for (const auto& [k, v] : args.getObject()) {
+		const auto& p = props[k];
+		if (p.isNull()) continue;
+		std::vector<std::string> types;
+		auto collect = [&](const Json& s) {
+			const auto& t = s["type"];
+			if (t.isString()) types.push_back(t.getString());
+			for (const auto& e : t.getArray()) types.push_back(e.getString());
+		};
+		collect(p);
+		for (const auto& alt : p["oneOf"].getArray()) collect(alt);
+		if (types.empty()) continue;
+		if (std::ranges::any_of(types, [&](const std::string& t) { return typeMatches(t, v); })) continue;
+		std::string want;
+		for (const auto& t : types) want += (want.empty() ? "" : " or ") + t;
+		return "argument '" + k + "' must be " + want;
+	}
+	return std::nullopt;
+}
+
+// Layers that have tools here (L3 / L4 are accepted by -mcp-layers but
+// offer nothing yet, so they are not reported).
+static constexpr int MAX_LAYER_WITH_TOOLS = 2;
+
+static Json layerNames(const std::set<int>& layers)
+{
+	Json lay = Json::array();
+	lay.push("control");
+	for (int l : layers) {
+		if (l <= MAX_LAYER_WITH_TOOLS) lay.push("l" + std::to_string(l));
+	}
+	return lay;
+}
 
 ArclMcpServer::Config& ArclMcpServer::config()
 {
@@ -273,22 +365,35 @@ void ArclMcpServer::processQueue()
 
 void ArclMcpServer::handleMessage(const std::string& line)
 {
-	Json msg;
+	Json parsed;
 	try {
-		msg = Json::parse(line);
+		parsed = Json::parse(line);
 	} catch (std::exception& e) {
-		sendError(Json(), -32700, e.what());
+		// (and carry on with the next line)
+		sendError(Json(), -32700, std::string("Parse error: ") + e.what());
+		return;
+	}
+	const Json& msg = parsed;
+	if (!msg.isObject()) {
+		sendError(Json(), -32600, "Invalid Request: not a JSON object");
 		return;
 	}
 	const Json& id = msg["id"];
 	bool isRequest = msg.has("id");
+	if (!msg["method"].isString()) {
+		if (isRequest) sendError(id, -32600, "Invalid Request: no method");
+		return; // (a response or garbage without id: nothing to answer)
+	}
 	const std::string& method = msg["method"].getString();
 	const Json& params = msg["params"];
 
 	if (method == "initialize") {
 		Json r = Json::object();
+		static constexpr std::array<std::string_view, 3> supported = {
+			"2025-06-18", "2025-03-26", "2024-11-05"};
 		auto pv = params["protocolVersion"].getString();
-		r["protocolVersion"] = pv.empty() ? std::string("2025-06-18") : pv;
+		r["protocolVersion"] = std::ranges::find(supported, pv) != supported.end()
+		                     ? pv : std::string(supported[0]);
 		Json caps = Json::object();
 		Json toolsCap = Json::object();
 		toolsCap["listChanged"] = false;
@@ -298,15 +403,17 @@ void ArclMcpServer::handleMessage(const std::string& line)
 		info["name"] = "openmsx-arcl";
 		info["version"] = std::string(Version::full());
 		r["serverInfo"] = info;
-		std::string lay = "Control";
-		for (int l : layers) lay += ", L" + std::to_string(l);
+		std::string lay;
+		Json names = layerNames(layers);
+		for (const auto& l : names.getArray()) lay += (lay.empty() ? "" : ", ") + l.getString();
 		r["instructions"] = std::string(
 			"ARCL (AI Retro Computer Laboratory) server for openMSX, machine 'msx' "
-			"(spec v0.5). Observe -> Think -> Act: the machine does not run while you "
-			"think. It starts stopped; advance it with arcl_run (frames = VDP frames, "
-			"~60 or ~50 per second), look with arcl_screenshot, act with the input "
-			"tools. Every response carries 'frame' and 'state'; tools that advance "
-			"the machine also return 'frames_used'. Layers enabled: ") + lay + ".";
+			"(ARCL spec v0.6, unified profile). Observe -> Think -> Act: the machine does "
+			"not run while you think. It starts paused; advance it with arcl_run (frames = "
+			"VDP frames, ~60 or ~50 per second), look with arcl_screenshot, act with the "
+			"input tools. Every reply carries machine, frame, state and running; tools "
+			"that advance the machine also return frames_used and stop_reason. "
+			"Addresses: integers or hex strings with 0x, $, # or h. Layers enabled: ") + lay + ".";
 		if (isRequest) sendResult(id, r);
 		return;
 	}
@@ -325,8 +432,27 @@ void ArclMcpServer::handleMessage(const std::string& line)
 	}
 	if (method == "tools/call") {
 		const std::string& name = params["name"].getString();
-		Json args = params["arguments"];
-		if (!args.isObject()) args = Json::object();
+		const auto& rawArgs = params["arguments"];
+		// unknown / not exposed tool, wrongly typed arguments: JSON-RPC -32602
+		auto it = std::ranges::find(tools, name, &ToolDef::name);
+		if (it == tools.end()) {
+			if (isRequest) sendError(id, -32602, "Unknown tool: " + name);
+			return;
+		}
+		if (!layerEnabled(it->layer)) {
+			if (isRequest) sendError(id, -32602, "Tool " + name + " is not exposed: it is in layer l" +
+			                         std::to_string(it->layer) + ", which is not enabled (-mcp-layers)");
+			return;
+		}
+		if (!rawArgs.isNull() && !rawArgs.isObject()) {
+			if (isRequest) sendError(id, -32602, "Invalid params: 'arguments' must be an object");
+			return;
+		}
+		Json args = rawArgs.isObject() ? rawArgs : Json::object();
+		if (auto bad = checkArgTypes(it->inputSchema, args)) {
+			if (isRequest) sendError(id, -32602, "Invalid params: " + *bad);
+			return;
+		}
 		Json reqId = id;
 		callTool(name, args, [this, reqId](Json result, bool isError) {
 			Json content = Json::array();
@@ -401,8 +527,10 @@ bool ArclMcpServer::isStopped()
 
 std::string ArclMcpServer::stateName()
 {
-	if (wait && !waitFinished) return "stepping";
-	return isStopped() ? "stopped" : "running";
+	// (spec 12.2: "paused" or "running"; a reply is never sent in the
+	// middle of a time-advancing call)
+	if (wait && !waitFinished) return "running";
+	return isStopped() ? "paused" : "running";
 }
 
 Json ArclMcpServer::withCommon(Json result)
@@ -412,10 +540,11 @@ Json ArclMcpServer::withCommon(Json result)
 		r["value"] = result;
 		result = r;
 	}
+	result["machine"] = MACHINE;
 	result["frame"] = frame();
 	auto st = stateName();
 	result["state"] = st;
-	result["running"] = (st != "stopped");
+	result["running"] = (st == "running");
 	return result;
 }
 
@@ -430,20 +559,19 @@ void ArclMcpServer::runFrames(int maxFrames, std::function<std::optional<std::st
                               std::function<void(const std::string& reason, int used)> done,
                               bool untilBreak)
 {
-	bool ignoreHits = forceIgnoreHits;
-	forceIgnoreHits = false;
-	if (!board() || !vdp()) throw ArclError("no machine");
+	if (!board() || !vdp()) throw ArclError("no machine", "internal");
 	if (pred) {
 		if (auto r = pred()) { done(*r, 0); return; }
 	}
 	if (maxFrames <= 0) { done("frames", 0); return; }
 
+	if (loadedPicture) loadedPictureOld = true; // frames are drawn again from here
 	wait.emplace();
 	wait->maxFrames = maxFrames;
 	wait->startFrame = 0; // counts ticks (frame starts passed)
 	wait->pred = std::move(pred);
 	wait->done = std::move(done);
-	wait->untilBreak = untilBreak || (layerEnabled(2) && !ignoreHits);
+	wait->untilBreak = untilBreak; // spec 12.3: only when asked for
 	waitFinished = false;
 	wait->prevThrottle = tcl("set throttle");
 	tcl("set throttle off");
@@ -521,13 +649,13 @@ void ArclMcpServer::registerTools()
 	// Control
 	add("arcl_run", LAYER_CONTROL, "Control",
 	    "Advances the machine by 'frames' VDP frames (default 1) at host speed and stops "
-	    "exactly at a frame start; returns stop_reason and frames_used. With L1, "
-	    "'text_match' stops earlier when the text appears on the text screen. With L2, "
-	    "a breakpoint / watchpoint hit stops it at once (instruction exact) with "
-	    "stop_reason 'breakpoint' and a 'break' report; 'until_break' (default true "
-	    "with L2) false ignores hits. Synchronous: the reply comes when the machine "
-	    "has stopped.",
-	    R"J({"type":"object","properties":{"frames":{"type":"integer","minimum":0,"description":"frames to run (maximum when a stop condition is given)"},"text_match":{"type":"string","description":"L1: stop when this text is on the console"},"until_break":{"type":"boolean","description":"L2: stop at breakpoint / watchpoint hits (default true with L2)"}}})J",
+	    "exactly at a frame start; returns stop_reason (frames / text_match / breakpoint) "
+	    "and frames_used. With L1, 'text_match' stops earlier when that text newly appears "
+	    "on the text screen (text already there does not count). With L2 and "
+	    "'until_break' true, a breakpoint / watchpoint hit stops it at once (instruction "
+	    "exact) with a 'break' report; without until_break hits do not stop it. "
+	    "Synchronous: the reply comes when the machine has stopped.",
+	    R"J({"type":"object","properties":{"frames":{"type":"integer","minimum":1,"description":"frames to run (the most, with a stop condition)"},"text_match":{"type":"string","description":"L1: stop when this text appears on the console"},)J" R"J("until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"})J" R"J(}})J",
 	    [this](const Json& a, Reply r) { toolRun(a, std::move(r)); });
 	add("arcl_pause", LAYER_CONTROL, "Control",
 	    "Stops the machine now (CPU break). Use it to think while continuously running.",
@@ -540,6 +668,7 @@ void ArclMcpServer::registerTools()
 	    "Runs the machine continuously in real time (until arcl_pause or arcl_run).",
 	    R"J({"type":"object","properties":{}})J",
 	    [this](const Json&, Reply r) {
+		    if (loadedPicture) loadedPictureOld = true;
 		    tcl("set throttle on");
 		    tcl("set pause off");
 		    if (MSXCPUInterface::isBreaked()) tcl("debug cont");
@@ -561,41 +690,18 @@ void ArclMcpServer::registerTools()
 		    r(withCommon(Json::object()), false);
 	    });
 	add("arcl_save_state", LAYER_CONTROL, "Control",
-	    "Saves the whole machine state in the named slot (openMSX savestate).",
-	    R"J({"type":"object","properties":{"name":{"type":"string","pattern":"^[A-Za-z0-9_-]+$"}},"required":["name"]})J",
-	    [this](const Json& a, Reply r) {
-		    const auto& name = a["name"].getString();
-		    if (name.empty() || !std::ranges::all_of(name, [](char c) {
-			    return isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'; })) {
-			    throw ArclError("name: use letters, digits, '_' and '-'");
-		    }
-		    TclObject cmd = makeTclList("savestate", name);
-		    auto file = tcl(cmd.getString());
-		    Json res = Json::object();
-		    res["name"] = name;
-		    res["file"] = file;
-		    r(withCommon(res), false);
-	    });
+	    "Saves the whole machine state. 'slot': a name ([A-Za-z0-9_-], up to 64), kept as "
+	    "a file in openMSX's savestates folder (survives the process; the same name "
+	    "overwrites); or 'path': a file under the MCP root (-mcp-root). Give one of the two. "
+	    "Returns slot and path.",
+	    R"J({"type":"object","properties":{"slot":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"state name"},"path":{"type":"string","description":"file under the MCP root instead of a slot"}}})J",
+	    [this](const Json& a, Reply r) { toolSaveState(a, std::move(r)); });
 	add("arcl_load_state", LAYER_CONTROL, "Control",
-	    "Restores the machine state of the named slot; 'frame' returns to the saved value. "
-	    "The execution state (stopped/running) is kept.",
-	    R"J({"type":"object","properties":{"name":{"type":"string","pattern":"^[A-Za-z0-9_-]+$"}},"required":["name"]})J",
-	    [this](const Json& a, Reply r) {
-		    const auto& name = a["name"].getString();
-		    if (name.empty() || !std::ranges::all_of(name, [](char c) {
-			    return isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'; })) {
-			    throw ArclError("name: use letters, digits, '_' and '-'");
-		    }
-		    bool stopped = isStopped();
-		    TclObject cmd = makeTclList("loadstate", name);
-		    tcl(cmd.getString());
-		    heldKeys.clear(); // the restored keyboard matrix is the saved one
-		    if (stopped) breakNow();
-		    reinstallBreakpoints(); // the debugger state belongs to the old machine
-		    Json res = Json::object();
-		    res["name"] = name;
-		    r(withCommon(res), false);
-	    });
+	    "Restores a state saved with arcl_save_state ('slot' or 'path'); 'frame' returns to "
+	    "the saved value, breakpoints stay, held keys are cleared. The execution state "
+	    "(paused/running) is kept.",
+	    R"J({"type":"object","properties":{"slot":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"state name"},"path":{"type":"string","description":"file under the MCP root instead of a slot"}}})J",
+	    [this](const Json& a, Reply r) { toolLoadState(a, std::move(r)); });
 
 	// L0
 	add("arcl_screenshot", 0, "Observation",
@@ -609,31 +715,37 @@ void ArclMcpServer::registerTools()
 	    [this](const Json& a, Reply r) { toolScreenshot(a, std::move(r)); });
 	add("arcl_key", 0, "Action",
 	    "MSX keyboard key(s): action press / release / tap (default). 'tap' holds the "
-	    "key(s) for 'frames' frames (default 2) while the machine runs, then releases "
-	    "and stops. Keys: A-Z, 0-9, SPACE, RETURN, ESC, TAB, BS, STOP, SELECT, HOME, INS, "
-	    "DEL, UP, DOWN, LEFT, RIGHT, SHIFT, CTRL, GRAPH, CAPS, CODE (KANA), F1-F5, "
-	    "KP0-KP9, or 'row,bit' of the key matrix. Pass an array for a combination. "
-	    "Use arcl_type for symbols (layout dependent). Pressed keys stay pressed across "
-	    "arcl_run (see arcl_input_state).",
-	    R"J({"type":"object","properties":{"key":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"action":{"type":"string","enum":["tap","press","release"]},"frames":{"type":"integer","minimum":1}},"required":["key"]})J",
+	    "key(s) for exactly 'frames' frames (default 1) while the machine runs, then "
+	    "releases them (frames_used == frames). Names are case-insensitive (replies use "
+	    "lower case): a-z, 0-9, return (enter), space, escape (esc), backspace (bs), tab, "
+	    "shift, ctrl, up, down, left, right, home, insert (ins), delete (del), f1-f10 "
+	    "(f6-f10 = shift+f1-f5), the symbol keys of the layout (minus, equal, comma, "
+	    "period, slash, semicolon, colon, at, leftbracket, rightbracket, backslash, caret, "
+	    "underscore), MSX keys graph, code (kana), caps, stop, select, kp0-kp9, kp* kp+ "
+	    "kp/ kp- kp, kp., or 'row,bit' of the key matrix. A list is a combination. Use "
+	    "arcl_type for text. Pressed keys stay pressed across arcl_run.",
+	    R"J({"type":"object","properties":{"key":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"action":{"type":"string","enum":["press","release","tap"]},"frames":{"type":"integer","minimum":1,"description":"tap length (default 1)"},)J" R"J("until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"})J" R"J(},"required":["key"]})J",
 	    [this](const Json& a, Reply r) { toolKey(a, std::move(r)); });
 	add("arcl_type", 0, "Action",
-	    "Types a text with the keyboard (openMSX 'type': uses the machine's keyboard "
-	    "layout, '\\n' is RETURN). Advances the machine until all characters are typed "
-	    "(at most 'max_frames') and returns frames_used.",
-	    R"J({"type":"object","properties":{"text":{"type":"string"},"max_frames":{"type":"integer","minimum":1}},"required":["text"]})J",
+	    "Types a text with the keyboard (openMSX 'type': the machine's keyboard layout, "
+	    "'\\n' is RETURN; hiragana on Japanese machines). Advances the machine until all "
+	    "characters are typed and returns typed, dropped (characters the layout cannot "
+	    "type) and frames_used. 'frames': frames per character (default ~4).",
+	    R"J({"type":"object","properties":{"text":{"type":"string"},"frames":{"type":"integer","minimum":1,"description":"frames per character"},)J" R"J("until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"})J" R"J(},"required":["text"]})J",
 	    [this](const Json& a, Reply r) { toolType(a, std::move(r)); });
 	add("arcl_mouse", 0, "Action",
-	    "MSX mouse in joystick port 'port' (A default; plugged automatically): move by "
-	    "dx/dy (MSX mouse units, + = right / down) and/or a button (left/right) with "
-	    "action press / release / tap / move. 'tap' and 'frames' advance the machine.",
-	    R"J({"type":"object","properties":{"dx":{"type":"integer"},"dy":{"type":"integer"},"button":{"type":"string","enum":["left","right"]},"action":{"type":"string","enum":["move","press","release","tap"]},"frames":{"type":"integer","minimum":0},"port":{"type":"string","enum":["A","B"]}}})J",
+	    "MSX mouse in joystick port 'port' (0 = A, default; 1 = B; plugged "
+	    "automatically). action move (default without button; does not advance time): "
+	    "move by dx/dy (MSX mouse units, + = right / down); press / release / tap (default "
+	    "with a button) a button (left / right); 'tap' holds it for 'frames' frames "
+	    "(default 1) while the machine runs.",
+	    R"J({"type":"object","properties":{"action":{"type":"string","enum":["move","press","release","tap"]},"dx":{"type":"integer"},"dy":{"type":"integer"},"button":{"type":"string","enum":["left","right"]},"frames":{"type":"integer","minimum":1},"port":{"type":["integer","string"],"description":"0 = port A (default), 1 = port B; \"A\" / \"B\" also accepted"},)J" R"J("until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"})J" R"J(}})J",
 	    [this](const Json& a, Reply r) { toolMouse(a, std::move(r)); });
 	add("arcl_joypad", 0, "Action",
-	    "MSX joystick in port 1 or 2 (msxjoystick1/2, plugged automatically): buttons "
-	    "up/down/left/right/a/b with action press / release / tap (default, 'frames' "
-	    "frames, default 2).",
-	    R"J({"type":"object","properties":{"port":{"type":"integer","enum":[1,2]},"buttons":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"action":{"type":"string","enum":["tap","press","release"]},"frames":{"type":"integer","minimum":1}},"required":["buttons"]})J",
+	    "MSX joystick in port 'port' (0 = A, default; 1 = B; plugged automatically): "
+	    "'button' up / down / left / right / a / b (a list for several) with action press "
+	    "/ release / tap (default; held for 'frames' frames, default 1).",
+	    R"J({"type":"object","properties":{"port":{"type":"integer","enum":[0,1]},"button":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"action":{"type":"string","enum":["press","release","tap"]},"frames":{"type":"integer","minimum":1},)J" R"J("until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"})J" R"J(},"required":["button"]})J",
 	    [this](const Json& a, Reply r) { toolJoypad(a, std::move(r)); });
 	add("arcl_clear_input", 0, "Action",
 	    "Releases all keys, joystick buttons and mouse buttons (the inputs given by ARCL; "
@@ -641,40 +753,44 @@ void ArclMcpServer::registerTools()
 	    R"J({"type":"object","properties":{}})J",
 	    [this](const Json&, Reply r) { toolClearInput(std::move(r)); });
 	add("arcl_input_state", 0, "Observation",
-	    "The inputs held now: keys pressed by ARCL, all keys down in the MSX key matrix, "
-	    "joystick / mouse buttons per port, and whether 'type' is still typing.",
+	    "The inputs held now: 'keys' (keys pressed by ARCL, canonical names), "
+	    "'matrix_keys' (all keys down in the MSX key matrix), 'joypad' (held buttons per "
+	    "port, index = port), 'mouse' ({port, buttons} or null), and whether 'type' is "
+	    "still typing.",
 	    R"J({"type":"object","properties":{}})J",
 	    [this](const Json&, Reply r) { toolInputState(std::move(r)); });
 	add("arcl_input_macro", 0, "Action",
-	    "Runs a timeline in one call: 'steps' is a list of {tool, args} with the same "
-	    "arguments as the single tools (arcl_key, arcl_type, arcl_mouse, arcl_joypad, "
-	    "arcl_clear_input, arcl_run, arcl_screenshot, arcl_input_state, "
-	    "arcl_console_read). Stops at the first failing step and reports how many "
-	    "were applied (nothing is rolled back); a step that stops at a breakpoint / "
-	    "watchpoint (L2) also ends it (stop_reason 'breakpoint'). Limits: 256 steps, "
-	    "36000 frames.",
-	    R"J({"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"args":{"type":"object"}},"required":["tool"]}}},"required":["steps"]})J",
+	    "Runs a timeline in one call: 'steps' is a list of {\"tool\": \"arcl_key\", "
+	    "\"args\": {...}} with the same arguments as the single tools (arcl_key, "
+	    "arcl_type, arcl_mouse, arcl_joypad, arcl_clear_input, arcl_run, "
+	    "arcl_screenshot, arcl_input_state, arcl_console_read). All steps are checked "
+	    "first (a bad one: nothing runs, steps_completed 0). Then it stops at the first "
+	    "failing step (failed_step, error; nothing is rolled back). Replies "
+	    "steps_completed, frames_used (total) and results (each step's reply). "
+	    "'until_break' applies to every step; a hit ends the timeline (stop_reason "
+	    "'breakpoint'). Limits: 256 steps, 36000 frames.",
+	    R"J({"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"args":{"type":"object"}},"required":["tool"]}},)J" R"J("until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"})J" R"J(},"required":["steps"]})J",
 	    [this](const Json& a, Reply r) { toolInputMacro(a, std::move(r)); });
 
 	// L1
 	add("arcl_console_read", 1, "Observation",
-	    "The text screen (SCREEN 0 width 40/80, SCREEN 1) as UTF-8 lines, read from VRAM "
-	    "with the machine's character set, and the BIOS cursor position. Fails in "
-	    "graphic modes.",
+	    "The text screen (SCREEN 0 width 40/80, SCREEN 1) as UTF-8 'lines' (and 'text'), "
+	    "read from VRAM with the machine's character set, and the BIOS cursor {row, col} "
+	    "(0-based). Fails (unsupported) in graphic modes.",
 	    R"J({"type":"object","properties":{}})J",
 	    [this](const Json&, Reply r) { toolConsoleRead(std::move(r)); });
 	add("arcl_command", 1, "Action",
 	    "Types 'command' + RETURN at the BASIC / MSX-DOS prompt, runs until the prompt "
-	    "comes back (at most 'max_frames', default 600) and returns the output lines. "
+	    "comes back (at most 'frames', default 600) and returns the output lines. "
 	    "The prompt is the one on screen before typing ('Ok', 'A>') unless 'prompt' is "
-	    "given. Same as arcl_type + arcl_run(text) + arcl_console_read.",
-	    R"J({"type":"object","properties":{"command":{"type":"string"},"prompt":{"type":"string"},"max_frames":{"type":"integer","minimum":1}},"required":["command"]})J",
+	    "given. Same as arcl_type + arcl_run(text_match) + arcl_console_read.",
+	    R"J({"type":"object","properties":{"command":{"type":"string"},"prompt":{"type":"string"},"frames":{"type":"integer","minimum":1,"description":"the most frames to wait for the prompt"},)J" R"J("until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"})J" R"J(},"required":["command"]})J",
 	    [this](const Json& a, Reply r) { toolCommand(a, std::move(r)); });
 
 	// L2
 	add("arcl_registers", 2, "Observation",
-	    "Z80 registers (AF BC DE HL, the alternate set, IX IY SP PC I R IM IFF) as hex, the "
-	    "decoded flags and the instruction at PC.",
+	    "Z80 registers (AF BC DE HL, the alternate set, IX IY SP PC I R IM IFF) as \"0x\" "
+	    "hex, the decoded flags and the instruction at PC.",
 	    R"J({"type":"object","properties":{}})J",
 	    [this](const Json&, Reply r) { toolRegisters(std::move(r)); });
 	add("arcl_write_registers", 2, "Action",
@@ -684,15 +800,16 @@ void ArclMcpServer::registerTools()
 	    R"J({"type":"object","properties":{"registers":{"type":"object"}},"required":["registers"]})J",
 	    [this](const Json& a, Reply r) { toolWriteRegisters(a, std::move(r)); });
 	add("arcl_read_mem", 2, "Observation",
-	    "Reads 'length' bytes (max 4096) at 'address' (number or hex string). 'space' is "
-	    "an openMSX debuggable: 'memory' (default, what the Z80 sees with the current "
-	    "slot selection), 'VRAM', 'physical VRAM', 'ioports', 'slotted memory', ... "
-	    "Returns hex and a 16-bytes-per-line dump.",
+	    "Reads 'length' bytes (max 4096) at 'address' (integer, or hex string \"0x4000\" "
+	    "/ \"$4000\" / \"#4000\" / \"4000h\"). 'space' is an openMSX debuggable: 'memory' "
+	    "(default, what the Z80 sees with the current slot selection), 'VRAM', "
+	    "'physical VRAM', 'ioports', 'slotted memory', ... Returns 'data' (lower-case "
+	    "hex) and a 16-bytes-per-line 'dump'.",
 	    R"J({"type":"object","properties":{"address":{"type":["integer","string"]},"length":{"type":"integer","minimum":1,"maximum":4096},"space":{"type":"string"}},"required":["address"]})J",
 	    [this](const Json& a, Reply r) { toolReadMem(a, std::move(r)); });
 	add("arcl_write_mem", 2, "Action",
-	    "Writes bytes at 'address': 'data' is a hex string (\"3E 01 C9\") or a list of "
-	    "numbers. 'space' as in arcl_read_mem (default 'memory'; ROM areas ignore writes).",
+	    "Writes bytes at 'address': 'data' is a hex string (\"3e01c9\"). 'space' as in "
+	    "arcl_read_mem (default 'memory'; ROM areas ignore writes).",
 	    R"J({"type":"object","properties":{"address":{"type":["integer","string"]},"data":{"type":["string","array"]},"space":{"type":"string"}},"required":["address","data"]})J",
 	    [this](const Json& a, Reply r) { toolWriteMem(a, std::move(r)); });
 	add("arcl_disasm", 2, "Observation",
@@ -707,18 +824,21 @@ void ArclMcpServer::registerTools()
 	add("arcl_breakpoint", 2, "Action",
 	    "Breakpoints and watchpoints: action add / remove / clear / list. type exec "
 	    "(default) / read / write / access, 'address' and 'length' (default 1) give the "
-	    "range, 'space' memory (default) or io (I/O ports, read/write/access). A hit "
-	    "stops arcl_run at once with a report: PC of the instruction, read or write, "
-	    "address, value. Watchpoints see the Z80's accesses only (not the VDP command "
-	    "engine or Geo3D writing VRAM); a read watchpoint on code also fires on "
-	    "instruction fetches.",
+	    "range, 'space' memory (default) or io (I/O ports, read/write/access). add returns "
+	    "'id', remove takes it. A hit stops a time-advancing tool called with until_break "
+	    "at once, with stop_reason 'breakpoint' and 'break' {id, type, pc, address, size, "
+	    "value, is_write, description}. Watchpoints see the Z80's accesses only (not the "
+	    "VDP command engine or Geo3D writing VRAM); a read watchpoint on code also fires "
+	    "on instruction fetches.",
 	    R"J({"type":"object","properties":{"action":{"type":"string","enum":["add","remove","clear","list"]},"type":{"type":"string","enum":["exec","read","write","access"]},"address":{"type":["integer","string"]},"length":{"type":"integer","minimum":1,"maximum":65536},"space":{"type":"string","enum":["memory","io"]},"id":{"type":"integer"}},"required":["action"]})J",
 	    [this](const Json& a, Reply r) { toolBreakpoint(a, std::move(r)); });
 	add("arcl_step", 2, "Action",
-	    "Executes 'count' (default 1, max 1000) Z80 instructions and stops. 'over' true "
-	    "runs a CALL / RST / block instruction / HALT to its end as one step (at most "
-	    "'max_frames', default 600). Returns the registers after the step.",
-	    R"J({"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":1000},"over":{"type":"boolean"},"max_frames":{"type":"integer","minimum":1}}})J",
+	    "Executes 'count' (default 1, max 1000) Z80 instructions and stops (stop_reason "
+	    "'step'). 'over' true runs a CALL / RST / block instruction / HALT to its end as "
+	    "one step (at most 'frames', default 600). With until_break a breakpoint / "
+	    "watchpoint hit on the way ends it with stop_reason 'breakpoint' and 'break'. "
+	    "Returns the registers after the step.",
+	    R"J({"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":1000},"over":{"type":"boolean"},"frames":{"type":"integer","minimum":1,"description":"the most frames a step over may run"},"until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"}}})J",
 	    [this](const Json& a, Reply r) { toolStep(a, std::move(r)); });
 }
 
@@ -731,10 +851,7 @@ Json ArclMcpServer::toolList() const
 		d["name"] = t.name;
 		std::string desc = t.description;
 		if (t.name == "arcl_run" && !layerEnabled(1)) {
-			desc += " (text_match needs L1, which is not enabled.)";
-		}
-		if (t.name == "arcl_run" && !layerEnabled(2)) {
-			desc += " (until_break needs L2, which is not enabled.)";
+			desc += " (text_match needs l1, which is not enabled.)";
 		}
 		d["description"] = desc;
 		d["inputSchema"] = t.inputSchema;
@@ -746,59 +863,91 @@ Json ArclMcpServer::toolList() const
 void ArclMcpServer::callTool(const std::string& name, const Json& args, Reply reply)
 {
 	auto it = std::ranges::find(tools, name, &ToolDef::name);
-	auto fail = [&](const std::string& msg) {
+	auto fail = [&](const std::string& code, const std::string& msg) {
 		Json e = Json::object();
-		e["error"] = msg;
+		e["error"] = errorObject(code, msg);
 		reply(withCommon(e), true);
 	};
-	if (it == tools.end()) { fail("unknown tool: " + name); return; }
+	if (it == tools.end()) { fail("bad_argument", "unknown tool: " + name); return; }
 	if (!layerEnabled(it->layer)) {
-		fail(name + " is in layer L" + std::to_string(it->layer) +
+		fail("layer_disabled", name + " is in layer l" + std::to_string(it->layer) +
 		     ", which is not enabled (-mcp-layers)");
 		return;
 	}
 	try {
 		it->handler(args, [this, reply](Json result, bool isError) {
-			if (result["stop_reason"].getString() == "breakpoint" && !result.has("break")) {
+			if (at(result, "stop_reason").getString() == "breakpoint" && !result.has("break")) {
 				result["break"] = lastHit;
 			}
 			reply(withCommon(std::move(result)), isError);
 		});
+	} catch (ArclError& e) {
+		fail(e.code, e.what());
 	} catch (std::exception& e) {
-		fail(e.what());
+		fail("internal", e.what());
 	} catch (MSXException& e) {
-		fail(std::string(e.getMessage()));
+		fail("internal", std::string(e.getMessage()));
 	}
+}
+
+// 'until_break' (spec 12.3): false unless given. Without L2 there can be no
+// breakpoints, so true is accepted and changes nothing.
+static bool untilBreakArg(const Json& args)
+{
+	return args["until_break"].getBool(false);
+}
+
+// The number of times 'text' occurs on the text screen (0 in graphic modes).
+static int countText(const std::vector<std::string>& lines, const std::string& text)
+{
+	int n = 0;
+	for (const auto& l : lines) {
+		for (size_t p = l.find(text); p != std::string::npos; p = l.find(text, p + 1)) ++n;
+	}
+	return n;
 }
 
 // --- Control tools ----------------------------------------------------------
 
+// frames argument of a time-advancing tool (spec 12.3), 'alias' is the old name
+static int framesArg(const Json& args, int def, const char* alias = nullptr)
+{
+	const Json* f = &args["frames"];
+	if (f->isNull() && alias) f = &args[alias];
+	if (f->isNull()) return def;
+	if (!f->isNumber()) throw ArclError("frames: give an integer");
+	int64_t n = f->getInt();
+	if (n < 1) throw ArclError("frames: at least 1");
+	if (n > MAX_RUN_FRAMES) {
+		throw ArclError("frames: at most " + std::to_string(MAX_RUN_FRAMES), "limit_exceeded");
+	}
+	return int(n);
+}
+
 void ArclMcpServer::toolRun(const Json& args, Reply reply)
 {
-	int frames = int(args.has("frames") ? args["frames"].getInt(-1) : 1);
-	if (frames < 0 || frames > MAX_RUN_FRAMES) {
-		throw ArclError("frames: 0.." + std::to_string(MAX_RUN_FRAMES));
-	}
+	int frames = framesArg(args, 1);
 	std::function<std::optional<std::string>()> pred;
 	auto text = args["text_match"].getString();
 	if (!text.empty()) {
-		if (!layerEnabled(1)) throw ArclError("text_match needs layer L1 (-mcp-layers)");
-		pred = [this, text]() -> std::optional<std::string> {
-			std::string why;
-			auto c = readConsole(why);
-			if (!c) return std::nullopt;
-			for (const auto& l : c->lines) {
-				if (l.find(text) != std::string::npos) return "text_match";
-			}
+		if (!layerEnabled(1)) throw ArclError("text_match needs layer l1 (-mcp-layers)", "layer_disabled");
+		// spec 12.3: only text that appears after the call: the number of
+		// occurrences on the screen has to go up from one frame to the next
+		// (text already there, or scrolling, does not match)
+		std::string why;
+		auto c0 = readConsole(why);
+		auto last = std::make_shared<int>(c0 ? countText(c0->lines, text) : 0);
+		pred = [this, text, last]() -> std::optional<std::string> {
+			std::string w;
+			auto c = readConsole(w);
+			int n = c ? countText(c->lines, text) : 0;
+			bool more = n > *last;
+			*last = n;
+			if (more) return "text_match";
 			return std::nullopt;
 		};
 	}
-	bool untilBreak = layerEnabled(2);
-	if (args.has("until_break")) {
-		untilBreak = args["until_break"].getBool(false);
-		if (untilBreak && !layerEnabled(2)) throw ArclError("until_break needs layer L2 (-mcp-layers)");
-	}
-	forceIgnoreHits = !untilBreak;
+	bool untilBreak = untilBreakArg(args);
 	runFrames(frames, std::move(pred), [this, reply](const std::string& reason, int used) {
 		Json r = Json::object();
 		r["stop_reason"] = reason;
@@ -811,8 +960,11 @@ void ArclMcpServer::toolRun(const Json& args, Reply reply)
 void ArclMcpServer::toolStatus(Reply reply)
 {
 	Json r = Json::object();
-	r["machine"] = "msx";
-	r["arcl_spec"] = "0.5";
+	r["arcl_spec"] = ARCL_SPEC;
+	Json server = Json::object();
+	server["name"] = "openmsx-arcl";
+	server["version"] = std::string(Version::full());
+	r["server"] = server;
 	if (auto* b = board()) {
 		r["machine_id"] = std::string(b->getMachineID());
 		r["machine_config"] = std::string(b->getMachineName());
@@ -822,7 +974,27 @@ void ArclMcpServer::toolStatus(Reply reply)
 	if (auto* v = vdp()) {
 		r["vdp"] = v->isV9968() ? "V9968" : v->hasYJK() ? "V9958"
 		         : v->isMSX1VDP() ? "TMS99xx" : "V9938";
-		r["frames_per_second"] = v->isPalTiming() ? 50 : 60;
+		r["fps"] = v->isPalTiming() ? 50 : 60;
+	}
+	{
+		// the current source frame (what arcl_screenshot crops from)
+		unsigned W = 320, H = 240;
+		if (auto* layer = dynamic_cast<VideoLayer*>(reactor.getDisplay().findActiveLayer())) {
+			unsigned w = 0, h = 0;
+			if (loadedPicture && !loadedPictureOld) { W = loadedPicture->w; H = loadedPicture->h; }
+			else if (!layer->getRawFrame(std::nullopt, w, h).empty()) { W = w; H = h; }
+		}
+		Json scr = Json::object();
+		scr["width"] = W;
+		scr["height"] = H;
+		r["screen"] = scr;
+	}
+	{
+		Json f = Json::array();
+		f.push("exact_break");  // hits stop at the instruction
+		f.push("named_states"); // arcl_save_state slot names
+		f.push("state_paths");  // ... and host paths under -mcp-root
+		r["features"] = f;
 	}
 	try { r["video_source"] = tcl("set videosource"); } catch (...) {}
 	try { r["throttle"] = tcl("set throttle"); } catch (...) {}
@@ -830,15 +1002,137 @@ void ArclMcpServer::toolStatus(Reply reply)
 		r["breakpoints"] = int64_t(breakpoints.size());
 		if (!lastHit.isNull()) r["last_break"] = lastHit;
 	}
-	Json lay = Json::array();
-	lay.push("Control");
-	for (int l : layers) lay.push("L" + std::to_string(l));
-	r["layers"] = lay;
+	r["layers"] = layerNames(layers);
 	r["openmsx_log"] = stdio.logDestination(); // where openMSX's own messages go
 	r["reproducible"] =
 		"Same state (arcl_load_state) + arcl_run / tap with the same inputs at the same "
 		"frames gives the same frames. Not reproducible: inputs while running "
 		"continuously (arcl_resume), host keyboard/mouse, real-time clock of the host.";
+	reply(r, false);
+}
+
+// --- save states (spec 12.9) ----------------------------------------------
+
+// The state file: (slot name or "", file). 'slot' (old name 'name') or 'path'.
+std::pair<std::string, std::string> ArclMcpServer::stateFile(const Json& args)
+{
+	const Json* slotArg = &args["slot"];
+	if (slotArg->isNull()) slotArg = &args["name"]; // (old name)
+	bool hasSlot = !slotArg->isNull(), hasPath = args.has("path");
+	if (hasSlot == hasPath) throw ArclError("give either 'slot' (a name) or 'path'");
+	if (hasPath) {
+		if (!args["path"].isString()) throw ArclError("path: give a string");
+		return {"", resolvePath(args["path"].getString())};
+	}
+	if (!slotArg->isString()) throw ArclError("slot: give a name ([A-Za-z0-9_-], up to 64 characters)");
+	const auto& name = slotArg->getString();
+	if (name.empty() || name.size() > 64 || !std::ranges::all_of(name, [](char c) {
+		    return isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'; })) {
+		throw ArclError("slot: use 1 to 64 letters, digits, '_' and '-'");
+	}
+	// openMSX's own savestates folder (the one 'savestate NAME' uses)
+	auto dir = tcl("file normalize $::env(OPENMSX_USER_DATA)/../savestates");
+	return {name, (std::filesystem::path(dir) / (name + ".oms")).make_preferred().string()};
+}
+
+// The picture of a state: kept next to the state file ("<file>.arclpic"),
+// raw RGBA, so that arcl_screenshot works right after arcl_load_state.
+static constexpr std::string_view PIC_MAGIC = "ARCLPIC1";
+
+static void savePicture(const std::string& file, unsigned w, unsigned h, const std::vector<uint32_t>& px)
+{
+	std::ofstream out(file + ".arclpic", std::ios::binary | std::ios::trunc);
+	if (!out) return;
+	uint32_t dims[2] = {w, h};
+	out.write(PIC_MAGIC.data(), std::streamsize(PIC_MAGIC.size()));
+	out.write(reinterpret_cast<const char*>(dims), sizeof(dims));
+	out.write(reinterpret_cast<const char*>(px.data()), std::streamsize(px.size() * sizeof(uint32_t)));
+}
+
+static std::optional<std::tuple<unsigned, unsigned, std::vector<uint32_t>>> loadPicture(const std::string& file)
+{
+	std::ifstream in(file + ".arclpic", std::ios::binary);
+	if (!in) return std::nullopt;
+	std::string magic(PIC_MAGIC.size(), '\0');
+	uint32_t dims[2] = {0, 0};
+	in.read(magic.data(), std::streamsize(magic.size()));
+	in.read(reinterpret_cast<char*>(dims), sizeof(dims));
+	if (!in || magic != PIC_MAGIC || dims[0] == 0 || dims[1] == 0 || dims[0] > 4096 || dims[1] > 4096) {
+		return std::nullopt;
+	}
+	std::vector<uint32_t> px(size_t(dims[0]) * dims[1]);
+	in.read(reinterpret_cast<char*>(px.data()), std::streamsize(px.size() * sizeof(uint32_t)));
+	if (!in) return std::nullopt;
+	return std::tuple{dims[0], dims[1], std::move(px)};
+}
+
+void ArclMcpServer::toolSaveState(const Json& args, Reply reply)
+{
+	auto [slot, file] = stateFile(args);
+	if (!board()) throw ArclError("no machine", "internal");
+	if (!slot.empty()) {
+		file = tcl(makeTclList("savestate", slot).getString()); // (+ a thumbnail PNG)
+	} else {
+		std::error_code ec;
+		auto parent = std::filesystem::path(file).parent_path();
+		if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+		tcl(makeTclList("store_machine", tcl("machine"), file).getString());
+	}
+	// the picture shown now (or the one of the state loaded before, if no
+	// frame has been drawn since)
+	std::error_code ec;
+	std::filesystem::remove(file + ".arclpic", ec);
+	unsigned W = 0, H = 0;
+	std::vector<uint32_t> px;
+	if (!(loadedPicture && !loadedPictureOld)) {
+		if (auto* layer = dynamic_cast<VideoLayer*>(reactor.getDisplay().findActiveLayer())) {
+			px = layer->getRawFrame(std::nullopt, W, H);
+		}
+	}
+	if (!px.empty()) {
+		savePicture(file, W, H, px);
+	} else if (loadedPicture) {
+		savePicture(file, loadedPicture->w, loadedPicture->h, loadedPicture->pixels);
+	}
+	Json r = Json::object();
+	if (!slot.empty()) r["slot"] = slot;
+	r["path"] = file;
+	reply(r, false);
+}
+
+void ArclMcpServer::toolLoadState(const Json& args, Reply reply)
+{
+	auto [slot, file] = stateFile(args);
+	std::error_code ec;
+	if (!std::filesystem::is_regular_file(file, ec)) {
+		throw ArclError(slot.empty() ? "no state file " + file : "no saved state in slot '" + slot + "'",
+		                "not_found");
+	}
+	bool stopped = isStopped();
+	try {
+		if (!slot.empty()) {
+			tcl(makeTclList("loadstate", slot).getString());
+		} else {
+			auto newId = tcl(makeTclList("restore_machine", file).getString());
+			auto cur = tcl("machine");
+			if (!cur.empty()) tcl(makeTclList("delete_machine", cur).getString());
+			tcl(makeTclList("activate_machine", newId).getString());
+		}
+	} catch (ArclError& e) {
+		throw ArclError(std::string("cannot load the state: ") + e.what(), "bad_argument");
+	}
+	heldKeys.clear(); // the restored keyboard matrix is the saved one
+	if (stopped) breakNow();
+	reinstallBreakpoints(); // the debugger state belongs to the old machine
+	loadedPicture.reset();
+	loadedPictureOld = false;
+	if (auto pic = loadPicture(file)) {
+		auto& [w, h, px] = *pic;
+		loadedPicture = Picture{w, h, std::move(px)};
+	}
+	Json r = Json::object();
+	if (!slot.empty()) r["slot"] = slot;
+	r["path"] = file;
 	reply(r, false);
 }
 
@@ -852,7 +1146,7 @@ std::string ArclMcpServer::resolvePath(const std::string& path)
 	namespace fs = std::filesystem;
 	auto bad = [](std::string_view why) -> ArclError {
 		return ArclError("path " + std::string(why) +
-		                 " (give a relative path with '/' under the MCP root, -mcp-root)");
+		                 " (give a relative path with '/' under the MCP root, -mcp-root)", "path_denied");
 	};
 	if (path.empty()) throw bad("is empty");
 	if (path.find('\0') != std::string::npos) throw bad("contains NUL");
@@ -887,11 +1181,25 @@ void ArclMcpServer::toolScreenshot(const Json& args, Reply reply)
 	std::string savePath;
 	if (args.has("path")) savePath = resolvePath(args["path"].getString());
 	auto* layer = dynamic_cast<VideoLayer*>(reactor.getDisplay().findActiveLayer());
-	if (!layer) throw ArclError("no video output (renderer)");
-	unsigned W, H;
-	auto pixels = layer->getRawFrame(std::nullopt, W, H);
+	if (!layer) throw ArclError("no video output (renderer)", "unsupported");
+	unsigned W = 0, H = 0;
+	std::vector<uint32_t> pixels;
+	if (loadedPicture && !loadedPictureOld) {
+		// right after arcl_load_state: the picture saved with the state
+		W = loadedPicture->w; H = loadedPicture->h;
+		pixels = loadedPicture->pixels;
+	} else {
+		pixels = layer->getRawFrame(std::nullopt, W, H);
+		if (!pixels.empty()) {
+			loadedPicture.reset();
+		} else if (loadedPicture) {
+			// (running since the load, but no frame drawn yet)
+			W = loadedPicture->w; H = loadedPicture->h;
+			pixels = loadedPicture->pixels;
+		}
+	}
 	if (pixels.empty()) {
-		throw ArclError("no frame has been drawn yet: run at least one frame (arcl_run)");
+		throw ArclError("no frame has been drawn yet: run at least one frame (arcl_run)", "unsupported");
 	}
 	int x = int(args["x"].getInt(0));
 	int y = int(args["y"].getInt(0));
@@ -910,7 +1218,7 @@ void ArclMcpServer::toolScreenshot(const Json& args, Reply reply)
 	if (int64_t(ow) * oh > MAX_SCREENSHOT_PIXELS) {
 		throw ArclError("result " + std::to_string(ow) + "x" + std::to_string(oh) +
 		                " is too large (max " + std::to_string(MAX_SCREENSHOT_PIXELS) +
-		                " pixels): crop a smaller area or lower 'scale'");
+		                " pixels): crop a smaller area or lower 'scale'", "limit_exceeded");
 	}
 	static constexpr uint32_t GRID_COLOR = 0xFFFF00FF; // magenta (RGBA bytes)
 	std::vector<uint32_t> out(size_t(ow) * oh);
@@ -940,13 +1248,12 @@ void ArclMcpServer::toolScreenshot(const Json& args, Reply reply)
 	PNG::saveRGBA(size_t(ow), rows, file);
 
 	Json r = Json::object();
-	Json fr = Json::object(); fr["w"] = W; fr["h"] = H;
-	r["frame_size"] = fr;
-	Json cr = Json::object(); cr["x"] = x; cr["y"] = y; cr["w"] = w; cr["h"] = h;
-	r["crop"] = cr;
+	r["source_width"] = W;
+	r["source_height"] = H;
+	r["x"] = x; r["y"] = y; r["w"] = w; r["h"] = h;
 	r["scale"] = scale;
-	Json sz = Json::object(); sz["w"] = ow; sz["h"] = oh;
-	r["size"] = sz;
+	r["width"] = ow;
+	r["height"] = oh;
 	r["grid"] = grid;
 	if (auto* v = vdp()) {
 		// where the MSX display area is in the frame (border around it),
@@ -974,83 +1281,153 @@ void ArclMcpServer::toolScreenshot(const Json& args, Reply reply)
 	reply(r, false);
 }
 
-std::optional<ArclMcpServer::KeyPos> ArclMcpServer::lookupKey(std::string_view name_)
+// Key names (spec 12.6): case-insensitive, canonical names are lower case.
+struct NamedKey { std::string_view name; int row, bit; };
+static constexpr std::array FIXED_KEYS = {
+	NamedKey{"shift", 6, 0}, NamedKey{"ctrl", 6, 1}, NamedKey{"graph", 6, 2},
+	NamedKey{"caps", 6, 3}, NamedKey{"code", 6, 4},
+	NamedKey{"f1", 6, 5}, NamedKey{"f2", 6, 6}, NamedKey{"f3", 6, 7},
+	NamedKey{"f4", 7, 0}, NamedKey{"f5", 7, 1}, NamedKey{"escape", 7, 2},
+	NamedKey{"tab", 7, 3}, NamedKey{"stop", 7, 4}, NamedKey{"backspace", 7, 5},
+	NamedKey{"select", 7, 6}, NamedKey{"return", 7, 7},
+	NamedKey{"space", 8, 0}, NamedKey{"home", 8, 1}, NamedKey{"insert", 8, 2},
+	NamedKey{"delete", 8, 3}, NamedKey{"left", 8, 4}, NamedKey{"up", 8, 5},
+	NamedKey{"down", 8, 6}, NamedKey{"right", 8, 7},
+	NamedKey{"kp*", 9, 0}, NamedKey{"kp+", 9, 1}, NamedKey{"kp/", 9, 2}, NamedKey{"kp0", 9, 3},
+	NamedKey{"kp1", 9, 4}, NamedKey{"kp2", 9, 5}, NamedKey{"kp3", 9, 6}, NamedKey{"kp4", 9, 7},
+	NamedKey{"kp5", 10, 0}, NamedKey{"kp6", 10, 1}, NamedKey{"kp7", 10, 2}, NamedKey{"kp8", 10, 3},
+	NamedKey{"kp9", 10, 4}, NamedKey{"kp-", 10, 5}, NamedKey{"kp,", 10, 6}, NamedKey{"kp.", 10, 7},
+};
+static constexpr std::array<std::pair<std::string_view, std::string_view>, 9> KEY_ALIASES = {{
+	{"enter", "return"}, {"esc", "escape"}, {"bs", "backspace"}, {"ins", "insert"},
+	{"del", "delete"}, {"kana", "code"}, {"control", "ctrl"}, {"capslock", "caps"},
+	{"yen", "backslash"},
+}};
+// Symbol keys: where they are depends on the keyboard layout of the machine
+// (int / jp / ...): looked up in its unicode map.
+static constexpr std::array<std::pair<std::string_view, char>, 13> SYMBOL_KEYS = {{
+	{"minus", '-'}, {"equal", '='}, {"comma", ','}, {"period", '.'}, {"slash", '/'},
+	{"semicolon", ';'}, {"colon", ':'}, {"at", '@'}, {"leftbracket", '['},
+	{"rightbracket", ']'}, {"backslash", '\\'}, {"caret", '^'}, {"underscore", '_'},
+}};
+
+static std::string lower(std::string_view s)
 {
-	std::string name(name_);
-	for (auto& c : name) c = char(toupper(static_cast<unsigned char>(c)));
-	// "row,bit"
-	if (auto comma = name.find_first_of(",:"); comma != std::string::npos) {
+	std::string r(s);
+	for (auto& c : r) c = char(tolower(static_cast<unsigned char>(c)));
+	return r;
+}
+
+std::optional<ArclMcpServer::KeyPos> ArclMcpServer::symbolKey(char ch)
+{
+	auto* b = board();
+	auto* kb = b ? b->getKeyboard() : nullptr;
+	if (!kb) return std::nullopt;
+	// the key that types it without modifiers
+	if (auto p = kb->arclKeyFor(static_cast<unsigned char>(ch), false)) {
+		return KeyPos{p->first, p->second};
+	}
+	// else the one that types it with SHIFT, if that key has no other
+	// common symbol name (JP layout: '_' is SHIFT + the key right of '/')
+	auto p = kb->arclKeyFor(static_cast<unsigned char>(ch), true);
+	if (!p || p->first < 1 || p->first > 2) return std::nullopt;
+	for (const auto& [n, c] : SYMBOL_KEYS) {
+		if (auto q = kb->arclKeyFor(static_cast<unsigned char>(c), false); q && *q == *p) {
+			return std::nullopt;
+		}
+	}
+	return KeyPos{p->first, p->second};
+}
+
+std::optional<ArclMcpServer::KeyDef> ArclMcpServer::lookupKey(std::string_view name_)
+{
+	std::string name = lower(name_);
+	for (const auto& [alias, canon] : KEY_ALIASES) {
+		if (name == alias) { name = canon; break; }
+	}
+	// "row,bit" of the key matrix
+	if (auto comma = name.find_first_of(",:"); comma != std::string::npos && name.size() > 1 &&
+	    isdigit(static_cast<unsigned char>(name[0]))) {
 		try {
-			int row = std::stoi(name.substr(0, comma));
-			int bit = std::stoi(name.substr(comma + 1));
-			if (row >= 0 && row < 16 && bit >= 0 && bit < 8) return KeyPos{row, bit};
+			size_t p1 = 0, p2 = 0;
+			int row = std::stoi(name.substr(0, comma), &p1);
+			int bit = std::stoi(name.substr(comma + 1), &p2);
+			if (p1 == comma && p2 == name.size() - comma - 1 &&
+			    row >= 0 && row < 16 && bit >= 0 && bit < 8) {
+				return KeyDef{keyName(row, bit), {KeyPos{row, bit}}};
+			}
 		} catch (...) {}
 		return std::nullopt;
 	}
 	if (name.size() == 1) {
 		char c = name[0];
-		if (c >= '0' && c <= '7') return KeyPos{0, c - '0'};
-		if (c == '8') return KeyPos{1, 0};
-		if (c == '9') return KeyPos{1, 1};
-		if (c == 'A') return KeyPos{2, 6};
-		if (c == 'B') return KeyPos{2, 7};
-		if (c >= 'C' && c <= 'Z') {
-			int i = c - 'C';
-			return KeyPos{3 + i / 8, i % 8};
+		if (c >= '0' && c <= '7') return KeyDef{name, {KeyPos{0, c - '0'}}};
+		if (c == '8') return KeyDef{name, {KeyPos{1, 0}}};
+		if (c == '9') return KeyDef{name, {KeyPos{1, 1}}};
+		if (c == 'a') return KeyDef{name, {KeyPos{2, 6}}};
+		if (c == 'b') return KeyDef{name, {KeyPos{2, 7}}};
+		if (c >= 'c' && c <= 'z') {
+			int i = c - 'c';
+			return KeyDef{name, {KeyPos{3 + i / 8, i % 8}}};
 		}
 	}
-	struct Named { std::string_view n; int row, bit; };
-	static constexpr std::array table = {
-		Named{"SHIFT", 6, 0}, Named{"CTRL", 6, 1}, Named{"GRAPH", 6, 2},
-		Named{"CAPS", 6, 3}, Named{"CODE", 6, 4}, Named{"KANA", 6, 4},
-		Named{"F1", 6, 5}, Named{"F2", 6, 6}, Named{"F3", 6, 7},
-		Named{"F4", 7, 0}, Named{"F5", 7, 1}, Named{"ESC", 7, 2}, Named{"ESCAPE", 7, 2},
-		Named{"TAB", 7, 3}, Named{"STOP", 7, 4}, Named{"BS", 7, 5},
-		Named{"BACKSPACE", 7, 5}, Named{"SELECT", 7, 6}, Named{"RETURN", 7, 7},
-		Named{"ENTER", 7, 7}, Named{"SPACE", 8, 0}, Named{"HOME", 8, 1},
-		Named{"INS", 8, 2}, Named{"INSERT", 8, 2}, Named{"DEL", 8, 3},
-		Named{"DELETE", 8, 3}, Named{"LEFT", 8, 4}, Named{"UP", 8, 5},
-		Named{"DOWN", 8, 6}, Named{"RIGHT", 8, 7},
-		Named{"KP*", 9, 0}, Named{"KP+", 9, 1}, Named{"KP/", 9, 2}, Named{"KP0", 9, 3},
-		Named{"KP1", 9, 4}, Named{"KP2", 9, 5}, Named{"KP3", 9, 6}, Named{"KP4", 9, 7},
-		Named{"KP5", 10, 0}, Named{"KP6", 10, 1}, Named{"KP7", 10, 2}, Named{"KP8", 10, 3},
-		Named{"KP9", 10, 4}, Named{"KP-", 10, 5}, Named{"KP,", 10, 6}, Named{"KP.", 10, 7},
-	};
-	for (const auto& e : table) {
-		if (e.n == name) return KeyPos{e.row, e.bit};
+	for (const auto& e : FIXED_KEYS) {
+		if (e.name == name) return KeyDef{name, {KeyPos{e.row, e.bit}}};
+	}
+	// F6-F10 are SHIFT + F1-F5 on the MSX
+	if (name.size() >= 2 && name[0] == 'f') {
+		int n = 0;
+		try { size_t p = 0; n = std::stoi(name.substr(1), &p); if (p != name.size() - 1) n = 0; } catch (...) {}
+		if (n >= 6 && n <= 10) {
+			const auto& f = FIXED_KEYS[5 + (n - 6)]; // f1..f5
+			return KeyDef{name, {KeyPos{6, 0}, KeyPos{f.row, f.bit}}};
+		}
+	}
+	for (const auto& [n, ch] : SYMBOL_KEYS) {
+		if (n == name) {
+			if (auto p = symbolKey(ch)) return KeyDef{name, {*p}};
+			return std::nullopt; // not a key of this layout
+		}
 	}
 	return std::nullopt;
 }
 
-static std::string keyName(int row, int bit)
+std::string ArclMcpServer::keyName(int row, int bit)
 {
-	static constexpr std::array<std::array<const char*, 8>, 11> names = {{
-		{"0", "1", "2", "3", "4", "5", "6", "7"},
-		{"8", "9", "1,2", "1,3", "1,4", "1,5", "1,6", "1,7"},
-		{"2,0", "2,1", "2,2", "2,3", "2,4", "2,5", "A", "B"},
-		{"C", "D", "E", "F", "G", "H", "I", "J"},
-		{"K", "L", "M", "N", "O", "P", "Q", "R"},
-		{"S", "T", "U", "V", "W", "X", "Y", "Z"},
-		{"SHIFT", "CTRL", "GRAPH", "CAPS", "CODE", "F1", "F2", "F3"},
-		{"F4", "F5", "ESC", "TAB", "STOP", "BS", "SELECT", "RETURN"},
-		{"SPACE", "HOME", "INS", "DEL", "LEFT", "UP", "DOWN", "RIGHT"},
-		{"KP*", "KP+", "KP/", "KP0", "KP1", "KP2", "KP3", "KP4"},
-		{"KP5", "KP6", "KP7", "KP8", "KP9", "KP-", "KP,", "KP."},
-	}};
-	if (row < 11) return names[row][bit];
+	if (row == 0) return std::string(1, char('0' + bit));
+	if (row == 1 && bit < 2) return std::string(1, char('8' + bit));
+	if (row == 2 && bit >= 6) return std::string(1, char('a' + bit - 6));
+	if (row >= 3 && row <= 5) return std::string(1, char('c' + (row - 3) * 8 + bit));
+	for (const auto& e : FIXED_KEYS) {
+		if (e.row == row && e.bit == bit) return std::string(e.name);
+	}
+	if (row == 1 || row == 2) {
+		for (const auto& [n, ch] : SYMBOL_KEYS) {
+			if (auto p = symbolKey(ch); p && p->row == row && p->bit == bit) return std::string(n);
+		}
+	}
 	return std::to_string(row) + "," + std::to_string(bit);
 }
 
-void ArclMcpServer::keyDown(const std::string& name, KeyPos pos)
+void ArclMcpServer::keyDown(const KeyDef& key)
 {
-	tcl("keymatrixdown " + std::to_string(pos.row) + " " + std::to_string(1 << pos.bit));
-	heldKeys[name] = pos;
+	for (const auto& p : key.positions) {
+		tcl("keymatrixdown " + std::to_string(p.row) + " " + std::to_string(1 << p.bit));
+	}
+	heldKeys[key.name] = key.positions;
 }
 
-void ArclMcpServer::keyUp(const std::string& name, KeyPos pos)
+void ArclMcpServer::keyUp(const KeyDef& key)
 {
-	tcl("keymatrixup " + std::to_string(pos.row) + " " + std::to_string(1 << pos.bit));
-	heldKeys.erase(name);
+	heldKeys.erase(key.name);
+	for (const auto& p : key.positions) {
+		// (a position another held key needs stays down, e.g. SHIFT of F6)
+		bool needed = std::ranges::any_of(heldKeys, [&](const auto& kv) {
+			return std::ranges::any_of(kv.second, [&](const KeyPos& q) {
+				return q.row == p.row && q.bit == p.bit; });
+		});
+		if (!needed) tcl("keymatrixup " + std::to_string(p.row) + " " + std::to_string(1 << p.bit));
+	}
 }
 
 static std::vector<std::string> stringOrList(const Json& j)
@@ -1068,42 +1445,59 @@ void ArclMcpServer::toolKey(const Json& args, Reply reply)
 {
 	auto names = stringOrList(args["key"]);
 	if (names.empty()) throw ArclError("key: give a key name or a list of names");
-	std::vector<std::pair<std::string, KeyPos>> keys;
+	std::vector<KeyDef> keys;
 	for (const auto& n : names) {
-		auto pos = lookupKey(n);
-		if (!pos) throw ArclError("unknown key '" + n + "' (use arcl_type for symbols)");
-		keys.emplace_back(keyName(pos->row, pos->bit), *pos);
+		auto k = lookupKey(n);
+		if (!k) throw ArclError("unknown key '" + n + "' (see the key list in the README; "
+		                        "arcl_type for text)", "unknown_key");
+		keys.push_back(*k);
 	}
 	std::string action = args.has("action") ? args["action"].getString() : "tap";
-	int frames = int(args["frames"].getInt(2));
 	auto names2json = [&] {
 		Json a = Json::array();
-		for (const auto& [n, p] : keys) a.push(n);
+		for (const auto& k : keys) a.push(k.name);
 		return a;
 	};
 	if (action == "press") {
-		for (const auto& [n, p] : keys) keyDown(n, p);
+		for (const auto& k : keys) keyDown(k);
 		Json r = Json::object(); r["pressed"] = names2json();
 		reply(r, false);
 	} else if (action == "release") {
-		for (const auto& [n, p] : keys) keyUp(n, p);
+		for (const auto& k : keys) keyUp(k);
 		Json r = Json::object(); r["released"] = names2json();
 		reply(r, false);
 	} else if (action == "tap") {
-		if (frames < 1 || frames > MAX_RUN_FRAMES) throw ArclError("frames: >= 1");
-		for (const auto& [n, p] : keys) keyDown(n, p);
+		// spec 12.5: held for exactly 'frames' frames (default 1), then released
+		int frames = framesArg(args, 1);
+		for (const auto& k : keys) keyDown(k);
 		Json tapped = names2json();
 		runFrames(frames, nullptr, [this, keys, tapped, reply](const std::string& reason, int used) {
-			for (const auto& [n, p] : keys) keyUp(n, p);
+			for (const auto& k : keys) keyUp(k);
 			Json r = Json::object();
 			r["tapped"] = tapped;
 			r["stop_reason"] = reason;
 			r["frames_used"] = used;
 			reply(r, false);
-		});
+		}, untilBreakArg(args));
 	} else {
 		throw ArclError("action: tap, press or release");
 	}
+}
+
+static std::vector<uint32_t> utf8CodePoints(std::string_view s)
+{
+	std::vector<uint32_t> r;
+	for (size_t i = 0; i < s.size();) {
+		auto c = static_cast<unsigned char>(s[i]);
+		int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+		uint32_t cp = n == 1 ? c : n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
+		for (int k = 1; k < n && i + k < s.size(); ++k) {
+			cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+		}
+		r.push_back(cp);
+		i += size_t(n);
+	}
+	return r;
 }
 
 void ArclMcpServer::toolType(const Json& args, Reply reply)
@@ -1113,30 +1507,52 @@ void ArclMcpServer::toolType(const Json& args, Reply reply)
 	std::ranges::replace(text, '\n', '\r');
 	auto* b = board();
 	auto* kb = b ? b->getKeyboard() : nullptr;
-	if (!kb) throw ArclError("this machine has no keyboard");
-	int maxFrames = int(args["max_frames"].getInt(int(text.size()) * 12 + 120));
-	if (maxFrames < 1 || maxFrames > MAX_RUN_FRAMES) throw ArclError("max_frames out of range");
-	TclObject cmd = makeTclList("type", text);
+	if (!kb) throw ArclError("this machine has no keyboard", "unsupported");
+	auto* v = vdp();
+	if (!v) throw ArclError("no machine", "internal");
+	// characters the keyboard layout cannot type are dropped (spec 12.5)
+	auto cps = utf8CodePoints(text);
+	int total = int(cps.size());
+	int dropped = int(std::ranges::count_if(cps, [&](uint32_t cp) { return !kb->arclCanType(cp); }));
+	// 'frames': frames per character (openMSX 'type -freq'); default: openMSX's 15 Hz
+	int per = args.has("frames") ? framesArg(args, 4) : 0;
+	int fps = v->isPalTiming() ? 50 : 60;
+	int perChar = per ? per : (fps + 14) / 15;
+	int cap = total * perChar * 2 + 120; // (repeated keys need a release in between)
+	if (args.has("max_frames")) cap = framesArg(args, cap, "max_frames"); // (old name of the cap)
+	if (cap > MAX_RUN_FRAMES) cap = MAX_RUN_FRAMES;
+	int before = int(kb->arclTypingLeft());
+	TclObject cmd = per ? makeTclList("type", "-freq", double(fps) / per, text)
+	                    : makeTclList("type", text);
 	tcl(cmd.getString());
-	runFrames(maxFrames,
+	runFrames(cap,
 		[this]() -> std::optional<std::string> {
 			auto* bb = board();
 			auto* k = bb ? bb->getKeyboard() : nullptr;
 			if (k && !k->isTyping()) return "typed";
 			return std::nullopt;
 		},
-		[reply, chars = text.size()](const std::string& reason, int used) {
+		[this, reply, total, dropped, before](const std::string& reason, int used) {
+			auto* bb = board();
+			auto* k = bb ? bb->getKeyboard() : nullptr;
+			int left = k ? std::max(0, int(k->arclTypingLeft()) - before) : 0;
+			if (reason == "typed") left = 0;
 			Json r = Json::object();
-			r["characters"] = chars;
-			r["stop_reason"] = reason;
+			r["characters"] = total;
+			r["typed"] = std::max(0, total - dropped - left);
+			r["dropped"] = dropped;
+			// all typed: the call ended because the keys were typed; spec
+			// 12.3 names it "frames" (the time asked for, here implicit)
+			r["stop_reason"] = (reason == "typed") ? std::string("frames") : reason;
 			r["frames_used"] = used;
-			if (reason == "breakpoint") {
-				r["warning"] = "stopped at a breakpoint; the rest is typed when the machine runs on";
-			} else if (reason != "typed") {
-				r["warning"] = "typing is not finished (max_frames reached)";
+			if (left) {
+				r["pending"] = left;
+				r["warning"] = reason == "breakpoint"
+					? "stopped at a breakpoint; the rest is typed when the machine runs on"
+					: "typing is not finished; the rest is typed when the machine runs on";
 			}
-			reply(r, reason == "frames");
-		});
+			reply(r, false);
+		}, untilBreakArg(args));
 }
 
 template<typename T>
@@ -1146,62 +1562,95 @@ static T* ensurePlugged(ArclMcpServer& /*server*/, MSXMotherBoard& b,
 {
 	auto& pc = b.getPluggingController();
 	auto* conn = pc.findConnector(connectorName);
-	if (!conn) throw ArclError("no connector " + connectorName);
+	if (!conn) throw ArclError("no connector " + connectorName, "unsupported");
 	plugged = false;
 	if (conn->getPlugged().getName() != pluggableName) {
 		tcl("plug " + connectorName + " " + pluggableName);
 		plugged = true;
 	}
 	auto* dev = dynamic_cast<T*>(&conn->getPlugged());
-	if (!dev) throw ArclError("could not plug " + pluggableName + " in " + connectorName);
+	if (!dev) throw ArclError("could not plug " + pluggableName + " in " + connectorName, "internal");
 	return dev;
+}
+
+// Joystick port (spec 12.5: 0-based integer; "A"/"B" accepted too).
+// 'oneBased': the deprecated form ('buttons' with port 1/2).
+static int portArg(const Json& args, bool oneBased)
+{
+	const auto& p = args["port"];
+	if (p.isNull()) return 0;
+	if (p.isString()) {
+		auto s = lower(p.getString());
+		if (s == "a" || s == "0" || s == "joyporta") return 0;
+		if (s == "b" || s == "1" || s == "joyportb") return 1;
+		throw ArclError("port: 0 or 1 (joystick port A or B)");
+	}
+	int n = int(p.getInt(-1));
+	if (oneBased && (n == 1 || n == 2)) return n - 1;
+	if (n == 0 || n == 1) return n;
+	throw ArclError("port: 0 or 1 (joystick port A or B)");
+}
+
+static const char* connectorOf(int port)
+{
+	return port == 1 ? "joyportb" : "joyporta";
 }
 
 void ArclMcpServer::toolMouse(const Json& args, Reply reply)
 {
 	auto* b = board();
-	if (!b) throw ArclError("no machine");
-	std::string port = args.has("port") ? args["port"].getString() : "A";
-	std::string connName = (port == "B" || port == "b") ? "joyportb" : "joyporta";
+	if (!b) throw ArclError("no machine", "internal");
+	int port = portArg(args, false);
+	std::string connName = connectorOf(port);
+	int dx = int(args["dx"].getInt(0));
+	int dy = int(args["dy"].getInt(0));
+	std::string button = lower(args["button"].getString());
+	std::string action = args.has("action") ? args["action"].getString()
+	                   : (button.empty() ? "move" : "tap");
+	if (!button.empty() && button != "left" && button != "right") throw ArclError("button: left or right");
+	if (action != "move" && action != "press" && action != "release" && action != "tap") {
+		throw ArclError("action: move, press, release or tap");
+	}
+	if (action != "move" && button.empty()) throw ArclError("action " + action + " needs 'button'");
+	// spec 12.5: move does not advance time; tap advances 'frames' (default 1)
+	int frames = action == "tap" ? framesArg(args, 1) : 0;
+	bool untilBreak = untilBreakArg(args);
 	bool plugged;
 	auto* mouse = ensurePlugged<Mouse>(*this, *b, connName, "mouse",
 		[this](std::string_view c) { return tcl(c); }, plugged);
-	int dx = int(args["dx"].getInt(0));
-	int dy = int(args["dy"].getInt(0));
-	std::string button = args["button"].getString();
-	std::string action = args.has("action") ? args["action"].getString()
-	                   : (button.empty() ? "move" : "tap");
 	uint8_t mask = (button == "right") ? JoystickDevice::JOY_BUTTONB : JoystickDevice::JOY_BUTTONA;
-	if (!button.empty() && button != "left" && button != "right") throw ArclError("button: left or right");
-	if (action != "move" && button.empty()) throw ArclError("action " + action + " needs 'button'");
-	int frames = int(args["frames"].getInt(action == "tap" ? 2 : 0));
-	if (frames < 0 || frames > MAX_RUN_FRAMES) throw ArclError("frames out of range");
 	EmuTime now = b->getCurrentTime();
 	uint8_t press = (action == "press" || action == "tap") ? mask : 0;
 	uint8_t release = (action == "release") ? mask : 0;
 	mouse->arclInject(now, dx, dy, press, release);
-	auto finish = [this, action, mask, connName, plugged, reply](const std::string& reason, int used) {
-		if (action == "tap") {
-			if (auto* bb = board()) {
-				auto* conn = bb->getPluggingController().findConnector(connName);
-				if (auto* m = conn ? dynamic_cast<Mouse*>(&conn->getPlugged()) : nullptr) {
-					m->arclInject(bb->getCurrentTime(), 0, 0, 0, mask);
-				}
+	auto result = [port, plugged, action]() {
+		Json r = Json::object();
+		r["port"] = port;
+		r["action"] = action;
+		r["plugged_now"] = plugged;
+		return r;
+	};
+	if (action != "tap") {
+		reply(result(), false);
+		return;
+	}
+	runFrames(frames, nullptr, [this, mask, connName, result, reply](const std::string& reason, int used) {
+		if (auto* bb = board()) {
+			auto* conn = bb->getPluggingController().findConnector(connName);
+			if (auto* m = conn ? dynamic_cast<Mouse*>(&conn->getPlugged()) : nullptr) {
+				m->arclInject(bb->getCurrentTime(), 0, 0, 0, mask);
 			}
 		}
-		Json r = Json::object();
-		r["port"] = connName;
-		r["plugged_now"] = plugged;
+		Json r = result();
 		r["stop_reason"] = reason;
 		r["frames_used"] = used;
 		reply(r, false);
-	};
-	runFrames(frames, nullptr, finish);
+	}, untilBreak);
 }
 
 static uint8_t joyBit(std::string b)
 {
-	for (auto& c : b) c = char(tolower(static_cast<unsigned char>(c)));
+	b = lower(b);
 	if (b == "up") return JoystickDevice::JOY_UP;
 	if (b == "down") return JoystickDevice::JOY_DOWN;
 	if (b == "left") return JoystickDevice::JOY_LEFT;
@@ -1228,27 +1677,31 @@ static Json joyButtons(uint8_t activeLowStatus)
 void ArclMcpServer::toolJoypad(const Json& args, Reply reply)
 {
 	auto* b = board();
-	if (!b) throw ArclError("no machine");
-	int port = int(args["port"].getInt(1));
-	if (port != 1 && port != 2) throw ArclError("port: 1 or 2");
-	std::string connName = (port == 2) ? "joyportb" : "joyporta";
-	std::string devName = "msxjoystick" + std::to_string(port);
+	if (!b) throw ArclError("no machine", "internal");
+	// spec 12.5: {port (0-based), button, action, frames}. Deprecated:
+	// 'buttons' (a name or a list), with port 1 / 2.
+	bool old = !args.has("button") && args.has("buttons");
+	int port = portArg(args, old);
+	std::string connName = connectorOf(port);
+	std::string devName = "msxjoystick" + std::to_string(port + 1);
 	uint8_t mask = 0;
-	for (const auto& n : stringOrList(args["buttons"])) {
+	for (const auto& n : stringOrList(old ? args["buttons"] : args["button"])) {
 		auto bit = joyBit(n);
-		if (!bit) throw ArclError("unknown button '" + n + "' (up/down/left/right/a/b)");
+		if (!bit) throw ArclError("unknown button '" + n + "' (up, down, left, right, a, b)", "unknown_key");
 		mask |= bit;
 	}
-	if (!mask) throw ArclError("buttons: give at least one");
+	if (!mask) throw ArclError("button: give a button name (up, down, left, right, a, b)");
+	std::string action = args.has("action") ? args["action"].getString() : "tap";
+	if (action != "press" && action != "release" && action != "tap") throw ArclError("action: tap, press or release");
+	int frames = action == "tap" ? framesArg(args, 1) : 0;
+	bool untilBreak = untilBreakArg(args);
 	bool plugged;
 	auto* joy = ensurePlugged<MSXJoystick>(*this, *b, connName, devName,
 		[this](std::string_view c) { return tcl(c); }, plugged);
-	std::string action = args.has("action") ? args["action"].getString() : "tap";
-	int frames = int(args["frames"].getInt(2));
 	EmuTime now = b->getCurrentTime();
-	auto result = [connName, devName, plugged](MSXJoystick* j) {
+	auto result = [port, devName, plugged](MSXJoystick* j) {
 		Json r = Json::object();
-		r["port"] = connName;
+		r["port"] = port;
 		r["device"] = devName;
 		r["plugged_now"] = plugged;
 		if (j) r["held"] = joyButtons(j->arclStatus());
@@ -1260,8 +1713,7 @@ void ArclMcpServer::toolJoypad(const Json& args, Reply reply)
 	} else if (action == "release") {
 		joy->arclInject(now, 0, mask);
 		reply(result(joy), false);
-	} else if (action == "tap") {
-		if (frames < 1 || frames > MAX_RUN_FRAMES) throw ArclError("frames: >= 1");
+	} else {
 		joy->arclInject(now, mask, 0);
 		runFrames(frames, nullptr, [this, mask, connName, result, reply](const std::string& reason, int used) {
 			MSXJoystick* j = nullptr;
@@ -1274,16 +1726,14 @@ void ArclMcpServer::toolJoypad(const Json& args, Reply reply)
 			r["stop_reason"] = reason;
 			r["frames_used"] = used;
 			reply(r, false);
-		});
-	} else {
-		throw ArclError("action: tap, press or release");
+		}, untilBreak);
 	}
 }
 
 void ArclMcpServer::toolClearInput(Reply reply)
 {
 	auto* b = board();
-	if (!b) throw ArclError("no machine");
+	if (!b) throw ArclError("no machine", "internal");
 	Json released = Json::array();
 	for (const auto& [n, p] : heldKeys) released.push(n);
 	heldKeys.clear();
@@ -1308,11 +1758,13 @@ void ArclMcpServer::toolClearInput(Reply reply)
 void ArclMcpServer::toolInputState(Reply reply)
 {
 	auto* b = board();
-	if (!b) throw ArclError("no machine");
+	if (!b) throw ArclError("no machine", "internal");
 	Json r = Json::object();
+	// spec 12.5: 'keys' = the keys held by ARCL (canonical names)
 	Json held = Json::array();
 	for (const auto& [n, p] : heldKeys) held.push(n);
-	r["arcl_keys"] = held;
+	r["keys"] = held;
+	// everything down in the MSX key matrix (host keyboard too)
 	Json down = Json::array();
 	for (int row = 0; row < 11; ++row) {
 		int v = 0xFF;
@@ -1321,25 +1773,37 @@ void ArclMcpServer::toolInputState(Reply reply)
 			if (!(v & (1 << bit))) down.push(keyName(row, bit));
 		}
 	}
-	r["matrix_keys_down"] = down;
-	Json ports = Json::object();
-	for (const char* c : {"joyporta", "joyportb"}) {
-		auto* conn = b->getPluggingController().findConnector(c);
-		if (!conn) continue;
-		Json p = Json::object();
-		auto& dev = conn->getPlugged();
-		p["device"] = std::string(dev.getName());
-		if (auto* j = dynamic_cast<MSXJoystick*>(&dev)) {
-			p["held"] = joyButtons(j->arclStatus());
-		} else if (auto* m = dynamic_cast<Mouse*>(&dev)) {
-			Json bt = Json::array();
-			if (!(m->arclButtons() & JoystickDevice::JOY_BUTTONA)) bt.push("left");
-			if (!(m->arclButtons() & JoystickDevice::JOY_BUTTONB)) bt.push("right");
-			p["held"] = bt;
+	r["matrix_keys"] = down;
+	// joypad: held buttons per port (index = port); mouse: port and buttons
+	Json joypad = Json::array();
+	Json mouse;
+	Json devices = Json::array();
+	for (int port = 0; port < 2; ++port) {
+		auto* conn = b->getPluggingController().findConnector(connectorOf(port));
+		Json held2 = Json::array();
+		std::string devName;
+		if (conn) {
+			auto& dev = conn->getPlugged();
+			devName = std::string(dev.getName());
+			if (auto* j = dynamic_cast<MSXJoystick*>(&dev)) {
+				held2 = joyButtons(j->arclStatus());
+			} else if (auto* m = dynamic_cast<Mouse*>(&dev)) {
+				Json bt = Json::array();
+				if (!(m->arclButtons() & JoystickDevice::JOY_BUTTONA)) bt.push("left");
+				if (!(m->arclButtons() & JoystickDevice::JOY_BUTTONB)) bt.push("right");
+				if (mouse.isNull()) {
+					mouse = Json::object();
+					mouse["port"] = port;
+					mouse["buttons"] = bt;
+				}
+			}
 		}
-		ports[c] = p;
+		joypad.push(held2);
+		devices.push(devName);
 	}
-	r["ports"] = ports;
+	r["joypad"] = joypad;
+	r["mouse"] = mouse;
+	r["devices"] = devices; // what is plugged in port 0 / 1
 	if (auto* kb = b->getKeyboard()) r["typing"] = kb->isTyping();
 	reply(r, false);
 }
@@ -1350,84 +1814,132 @@ void ArclMcpServer::toolInputMacro(const Json& args, Reply reply)
 		"arcl_key", "arcl_type", "arcl_mouse", "arcl_joypad", "arcl_clear_input",
 		"arcl_run", "arcl_screenshot", "arcl_input_state", "arcl_console_read",
 	};
+	static const std::set<std::string> advancing = {
+		"arcl_key", "arcl_type", "arcl_mouse", "arcl_joypad", "arcl_run"};
 	const auto& steps = args["steps"].getArray();
 	if (steps.empty()) throw ArclError("steps is empty");
 	if (steps.size() > size_t(MAX_MACRO_STEPS)) {
-		throw ArclError("too many steps (max " + std::to_string(MAX_MACRO_STEPS) + ")");
+		throw ArclError("too many steps (max " + std::to_string(MAX_MACRO_STEPS) + ")", "limit_exceeded");
 	}
-	int64_t total = 0;
-	for (size_t i = 0; i < steps.size(); ++i) {
-		const auto& tool = steps[i]["tool"].getString();
-		if (!allowed.contains(tool)) {
-			throw ArclError("step " + std::to_string(i) + ": tool '" + tool + "' is not allowed in a macro");
-		}
-		const auto& a = steps[i]["args"];
-		if (tool == "arcl_run") total += a.has("frames") ? a["frames"].getInt(0) : 1;
-		else if (a.has("frames")) total += a["frames"].getInt(0);
-		else if (tool == "arcl_key" || tool == "arcl_joypad") total += 2;
-	}
-	if (total > MAX_MACRO_FRAMES) {
-		throw ArclError("the steps run " + std::to_string(total) + " frames (max " +
-		                std::to_string(MAX_MACRO_FRAMES) + "): split the macro");
-	}
+	bool macroUntilBreak = untilBreakArg(args);
+
 	struct State {
-		Json steps;
+		std::vector<std::pair<std::string, Json>> steps; // (tool, args)
 		Json results = Json::array();
 		Json images = Json::array();
 		int framesUsed = 0;
 		Reply reply;
 	};
 	auto st = std::make_shared<State>();
-	st->steps = args["steps"];
 	st->reply = std::move(reply);
-	auto step = std::make_shared<std::function<void(size_t)>>();
-	*step = [this, st, step](size_t i) {
-		const auto& list = st->steps.getArray();
-		if (i == list.size()) {
+	auto finish = [st](size_t completed, Json extra, bool isError) {
+		Json r = std::move(extra);
+		r["steps_completed"] = int64_t(completed);
+		r["frames_used"] = st->framesUsed;
+		r["results"] = st->results;
+		if (!st->images.getArray().empty()) r["_images"] = st->images;
+		st->reply(r, isError);
+	};
+
+	// spec 12.7: validate every step first; nothing runs when one is bad
+	int64_t total = 0;
+	for (size_t i = 0; i < steps.size(); ++i) {
+		const auto& stp = steps[i];
+		auto bad = [&](const std::string& code, const std::string& msg) {
 			Json r = Json::object();
-			r["applied"] = int64_t(i);
-			r["steps"] = st->results;
-			r["frames_used"] = st->framesUsed;
-			if (!st->images.getArray().empty()) r["_images"] = st->images;
-			st->reply(r, false);
+			r["failed_step"] = int64_t(i);
+			r["error"] = errorObject(code, "step " + std::to_string(i) + ": " + msg);
+			finish(0, r, true);
+		};
+		if (!stp.isObject()) { bad("bad_argument", "a step is {\"tool\": ..., \"args\": {...}}"); return; }
+		// canonical {tool, args}; deprecated: flat arguments, 'op' shorthand
+		std::string tool = stp["tool"].getString();
+		if (tool.empty() && stp["op"].isString()) tool = "arcl_" + stp["op"].getString();
+		Json a = Json::object();
+		if (stp.has("args")) {
+			if (!stp["args"].isObject()) { bad("bad_argument", "'args' must be an object"); return; }
+			a = stp["args"];
+		} else {
+			for (const auto& [k, v] : stp.getObject()) {
+				if (k != "tool" && k != "op") a[k] = v;
+			}
+		}
+		if (!allowed.contains(tool)) {
+			bad("bad_argument", "tool '" + tool + "' is not usable in a macro (use one of arcl_key, "
+			    "arcl_type, arcl_mouse, arcl_joypad, arcl_clear_input, arcl_run, arcl_screenshot, "
+			    "arcl_input_state, arcl_console_read)");
 			return;
 		}
-		const auto& tool = list[i]["tool"].getString();
-		Json a = list[i]["args"];
-		if (!a.isObject()) a = Json::object();
-		callTool(tool, a, [this, st, step, i, tool](Json res, bool isError) {
-			st->framesUsed += int(res["frames_used"].getInt(0));
+		auto it = std::ranges::find(tools, tool, &ToolDef::name);
+		if (it == tools.end() || !layerEnabled(it->layer)) {
+			bad("layer_disabled", tool + " is not enabled (-mcp-layers)");
+			return;
+		}
+		if (auto err = checkArgTypes(it->inputSchema, a)) { bad("bad_argument", *err); return; }
+		if (advancing.contains(tool) && !a.has("until_break") && macroUntilBreak) a["until_break"] = true;
+		// the frame budget
+		const auto& f = at(a, "frames");
+		int64_t n = f.isNumber() ? f.getInt() : 1;
+		if (tool == "arcl_type") {
+			int64_t len = int64_t(utf8CodePoints(at(a, "text").getString()).size());
+			n = len * (f.isNumber() ? f.getInt() : 4) * 2 + 120;
+		} else if (tool == "arcl_mouse" && at(a, "action").getString() != "tap" &&
+		           !(at(a, "action").isNull() && a.has("button"))) {
+			n = 0;
+		} else if ((tool == "arcl_key" || tool == "arcl_joypad") && a.has("action") &&
+		           at(a, "action").getString() != "tap") {
+			n = 0;
+		} else if (!advancing.contains(tool)) {
+			n = 0;
+		}
+		total += std::max<int64_t>(n, 0);
+		st->steps.emplace_back(tool, a);
+	}
+	if (total > MAX_MACRO_FRAMES) {
+		Json r = Json::object();
+		r["error"] = errorObject("limit_exceeded", "the steps may run " + std::to_string(total) +
+		                         " frames (max " + std::to_string(MAX_MACRO_FRAMES) + "): split the macro");
+		finish(0, r, true);
+		return;
+	}
+
+	auto step = std::make_shared<std::function<void(size_t)>>();
+	// (the step function holds itself only weakly; a pending callback holds
+	// it strongly while the machine runs)
+	*step = [this, st, wstep = std::weak_ptr(step), finish](size_t i) {
+		if (i == st->steps.size()) {
+			Json r = Json::object();
+			r["stop_reason"] = "frames";
+			finish(i, r, false);
+			return;
+		}
+		auto self = wstep.lock(); // (held by the callback while the machine runs)
+		const auto& [tool, a] = st->steps[i];
+		callTool(tool, a, [st, self, i, tool, finish](Json res, bool isError) {
+			st->framesUsed += int(at(res, "frames_used").getInt(0));
 			if (res.has("_images")) {
-				for (const auto& img : res["_images"].getArray()) st->images.push(img);
+				for (const auto& img : at(res, "_images").getArray()) st->images.push(img);
 				res.obj().erase("_images");
 			}
 			res["tool"] = tool;
-			bool hit = res["stop_reason"].getString() == "breakpoint";
+			bool hit = at(res, "stop_reason").getString() == "breakpoint";
 			st->results.push(res);
-			if (hit && !isError) {
-				// a breakpoint / watchpoint hit ends the timeline here
-				Json r = Json::object();
-				r["applied"] = int64_t(i + 1);
-				r["steps"] = st->results;
-				r["frames_used"] = st->framesUsed;
-				r["stop_reason"] = "breakpoint";
-				r["break"] = res["break"];
-				if (!st->images.getArray().empty()) r["_images"] = st->images;
-				st->reply(r, false);
-				return;
-			}
 			if (isError) {
 				Json r = Json::object();
-				r["applied"] = int64_t(i);
 				r["failed_step"] = int64_t(i);
-				r["error"] = res["error"];
-				r["steps"] = st->results;
-				r["frames_used"] = st->framesUsed;
-				if (!st->images.getArray().empty()) r["_images"] = st->images;
-				st->reply(r, true);
+				r["error"] = at(res, "error");
+				finish(i, r, true);
 				return;
 			}
-			(*step)(i + 1);
+			if (hit) {
+				// a breakpoint / watchpoint hit (until_break) ends the timeline here
+				Json r = Json::object();
+				r["stop_reason"] = "breakpoint";
+				r["break"] = at(res, "break");
+				finish(i + 1, r, false);
+				return;
+			}
+			(*self)(i + 1);
 		});
 	};
 	(*step)(0);
@@ -1557,8 +2069,14 @@ static Json consoleJson(const auto& c)
 	r["mode"] = c.mode;
 	r["columns"] = c.columns;
 	Json lines = Json::array();
-	for (const auto& l : c.lines) lines.push(l);
+	std::string text;
+	for (const auto& l : c.lines) {
+		lines.push(l);
+		if (&l != &c.lines.front()) text += '\n';
+		text += l;
+	}
 	r["lines"] = lines;
+	r["text"] = text;
 	if (c.cursorRow >= 0) {
 		Json cur = Json::object();
 		cur["row"] = c.cursorRow;
@@ -1572,7 +2090,18 @@ void ArclMcpServer::toolConsoleRead(Reply reply)
 {
 	std::string why;
 	auto c = readConsole(why);
-	if (!c) throw ArclError(why);
+	if (!c) {
+		if (!board() || !vdp()) throw ArclError(why, "internal");
+		// a graphic mode: no text to read (spec 12.8: 'lines' is always there)
+		Json r = Json::object();
+		r["mode"] = "graphic";
+		r["columns"] = 0;
+		r["lines"] = Json::array();
+		r["text"] = "";
+		r["note"] = why;
+		reply(r, false);
+		return;
+	}
 	reply(consoleJson(*c), false);
 }
 
@@ -1588,20 +2117,21 @@ void ArclMcpServer::toolCommand(const Json& args, Reply reply)
 {
 	auto command = args["command"].getString();
 	if (command.empty()) throw ArclError("command is empty");
-	int maxFrames = int(args["max_frames"].getInt(600));
-	if (maxFrames < 1 || maxFrames > MAX_RUN_FRAMES) throw ArclError("max_frames out of range");
+	// 'frames': the most to run (old name 'max_frames')
+	int maxFrames = framesArg(args, 600, "max_frames");
+	bool untilBreak = untilBreakArg(args);
 	std::string why;
 	auto c0 = readConsole(why);
-	if (!c0) throw ArclError(why);
+	if (!c0) throw ArclError(why, "unsupported");
 	auto* b = board();
 	auto* kb = b ? b->getKeyboard() : nullptr;
-	if (!kb) throw ArclError("this machine has no keyboard");
+	if (!kb) throw ArclError("this machine has no keyboard", "unsupported");
 
 	// the prompt: given, or the one on screen now
 	std::string prompt = trim(args["prompt"].getString());
 	bool promptOnCursorLine = false;
 	if (prompt.empty()) {
-		if (c0->cursorRow < 0) throw ArclError("cursor position unknown: give 'prompt'");
+		if (c0->cursorRow < 0) throw ArclError("cursor position unknown: give 'prompt'", "unsupported");
 		auto cur = trim(c0->lines[c0->cursorRow]);
 		if (!cur.empty()) {
 			prompt = cur; // e.g. "A>" with the cursor after it
@@ -1611,7 +2141,7 @@ void ArclMcpServer::toolCommand(const Json& args, Reply reply)
 				auto t = trim(c0->lines[r]);
 				if (!t.empty()) { prompt = t; break; } // e.g. "Ok"
 			}
-			if (prompt.empty()) throw ArclError("no prompt on screen: give 'prompt'");
+			if (prompt.empty()) throw ArclError("no prompt on screen: give 'prompt'", "unsupported");
 		}
 	} else if (c0->cursorRow >= 0) {
 		promptOnCursorLine = trim(c0->lines[c0->cursorRow]) == prompt;
@@ -1651,7 +2181,8 @@ void ArclMcpServer::toolCommand(const Json& args, Reply reply)
 			Json r = Json::object();
 			r["command"] = command;
 			r["prompt"] = prompt;
-			r["stop_reason"] = reason;
+			// (the prompt coming back is the end asked for: "text_match")
+			r["stop_reason"] = reason == "prompt" ? std::string("text_match") : reason;
 			r["frames_used"] = used;
 			Json out = Json::array();
 			if (c) {
@@ -1673,10 +2204,13 @@ void ArclMcpServer::toolCommand(const Json& args, Reply reply)
 				r["console"] = consoleJson(*c);
 			}
 			r["output"] = out;
-			bool ok = reason == "prompt";
-			if (!ok) r["error"] = "the prompt did not come back within max_frames";
+			bool ok = reason == "prompt" || reason == "breakpoint";
+			if (!ok) {
+				r["error"] = errorObject("limit_exceeded",
+					"the prompt did not come back within " + std::to_string(used) + " frames");
+			}
 			reply(r, !ok);
-		});
+		}, untilBreak);
 }
 
 
@@ -1691,29 +2225,35 @@ TclObject ArclMcpServer::tclObj(std::string_view cmd)
 	}
 }
 
+// spec 12.4: an integer, or a hex string with 0x / 0X / $ / # (MSX) or an
+// h / H suffix. A string with neither is refused (neither decimal nor hex).
 static int parseAddress(const Json& j, const char* what)
 {
-	if (j.isNumber()) return int(j.getInt());
-	std::string s = j.getString();
-	if (s.empty()) throw ArclError(std::string(what) + ": give a number or a hex string");
-	int base = 0;
-	if (s[0] == '#' || s[0] == '$') { s = s.substr(1); base = 16; }
-	else if (s.back() == 'h' || s.back() == 'H') { s.pop_back(); base = 16; }
-	try {
-		size_t pos = 0;
-		long v = std::stol(s, &pos, base);
-		if (pos != s.size()) throw std::invalid_argument("");
+	if (j.isNumber()) {
+		if (!j.isInt() && j.getDouble() != std::floor(j.getDouble())) {
+			throw ArclError(std::string(what) + ": not an integer");
+		}
+		int64_t v = j.getInt();
+		if (v < INT32_MIN || v > INT32_MAX) throw ArclError(std::string(what) + ": out of range");
 		return int(v);
-	} catch (...) {
-		throw ArclError(std::string(what) + ": cannot parse '" + j.getString() + "'");
 	}
-}
-
-static std::string hex(unsigned v, int digits)
-{
-	char buf[16];
-	snprintf(buf, sizeof(buf), "%0*X", digits, v);
-	return buf;
+	if (!j.isString()) throw ArclError(std::string(what) + ": give an integer or a hex string (\"0x4000\")");
+	std::string s = j.getString();
+	std::string digits;
+	if (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) digits = s.substr(2);
+	else if (s.size() > 1 && (s[0] == '$' || s[0] == '#')) digits = s.substr(1);
+	else if (s.size() > 1 && (s.back() == 'h' || s.back() == 'H')) digits = s.substr(0, s.size() - 1);
+	else {
+		throw ArclError(std::string(what) + ": '" + s + "' has no hex marker: write 0x" + s +
+		                " (or $, # prefix / h suffix), or give an integer");
+	}
+	if (digits.empty() || digits.size() > 8 ||
+	    !std::ranges::all_of(digits, [](char c) { return isxdigit(static_cast<unsigned char>(c)) != 0; })) {
+		throw ArclError(std::string(what) + ": cannot parse '" + s + "'");
+	}
+	auto v = std::stoul(digits, nullptr, 16);
+	if (v > unsigned(INT32_MAX)) throw ArclError(std::string(what) + ": out of range");
+	return int(v);
 }
 
 std::string ArclMcpServer::disasmAt(int address)
@@ -1732,19 +2272,42 @@ void ArclMcpServer::onHit(std::span<const TclObject> tokens)
 	std::string id(tokens[1].getString());
 	std::string kind(tokens[2].getString());
 	std::string space(tokens[3].getString());
+
+	if (id == "tmp") {
+		// the temporary breakpoint of a step over: the step is done
+		if (wait && !waitFinished) {
+			stopReason = "step";
+			waitFinished = true;
+			try { tcl("after cancel " + wait->afterId); } catch (...) {}
+			breakNow();
+			try {
+				tcl("set throttle " + (wait->prevThrottle.empty() ? std::string("on") : wait->prevThrottle));
+			} catch (...) {}
+			execute("\x01stopped");
+		}
+		return;
+	}
+
+	// spec 12.10: id type pc address size value is_write description
 	Json h = Json::object();
+	int n = std::atoi(id.c_str());
+	h["id"] = n;
+	auto bpIt = breakpoints.find(n);
+	if (bpIt != breakpoints.end()) ++bpIt->second.hits;
 	int pc = 0;
 	try { pc = std::stoi(tcl("reg pc")); } catch (...) {}
-	h["pc"] = hex(unsigned(pc), 4);
+	h["pc"] = hex0x(unsigned(pc), 4);
 	std::string instr;
 	try { instr = disasmAt(pc); } catch (...) {}
 	h["instruction"] = instr;
-	h["kind"] = kind;
+	h["type"] = kind; // exec / read / write (an 'access' breakpoint says which)
 	h["frame"] = frame();
 	std::string desc;
 	if (kind == "exec") {
-		h["address"] = hex(unsigned(pc), 4);
-		desc = "execution reached " + hex(unsigned(pc), 4) + "h (" + instr + ")";
+		h["address"] = hex0x(unsigned(pc), 4);
+		h["size"] = 1;
+		h["is_write"] = false;
+		desc = "execution reached " + hex0x(unsigned(pc), 4) + " (" + instr + ")";
 	} else {
 		int addr = -1, value = -1;
 		try { addr = std::stoi(tcl("set ::wp_last_address")); } catch (...) {}
@@ -1759,27 +2322,22 @@ void ArclMcpServer::onHit(std::span<const TclObject> tokens)
 			} catch (...) {}
 		}
 		bool io = (space == "io");
+		std::string a = hex0x(unsigned(std::max(addr, 0)), io ? 2 : 4);
 		h["space"] = space;
-		h["address"] = hex(unsigned(std::max(addr, 0)), io ? 2 : 4);
+		h["address"] = a;
 		h["size"] = 1;
-		if (value >= 0) h["value"] = hex(unsigned(value), 2);
+		h["is_write"] = (kind == "write");
+		if (value >= 0) h["value"] = hex0x(unsigned(value), 2);
 		desc = std::string(kind == "write" ? "write of " : "read of ") +
-		       (value >= 0 ? hex(unsigned(value), 2) + "h" : std::string("a byte")) +
+		       (value >= 0 ? hex0x(unsigned(value), 2) : std::string("a byte")) +
 		       " (1 byte) " + (kind == "write" ? "to " : "from ") +
-		       (io ? "I/O port " : "memory ") + hex(unsigned(std::max(addr, 0)), io ? 2 : 4) +
-		       "h by the instruction at " + hex(unsigned(pc), 4) + "h (" + instr + ")";
+		       (io ? "I/O port " : "memory ") + a +
+		       " by the instruction at " + hex0x(unsigned(pc), 4) + " (" + instr + ")";
 	}
 	h["description"] = desc;
-	if (id == "tmp") {
-		h["breakpoint"] = "step-over";
-	} else {
-		int n = std::atoi(id.c_str());
-		h["breakpoint"] = n;
-		if (auto it = breakpoints.find(n); it != breakpoints.end()) ++it->second.hits;
-	}
 
 	if (wait && !waitFinished) {
-		if (!wait->untilBreak && id != "tmp") return; // run ignores hits
+		if (!wait->untilBreak) return; // spec 12.3: hits stop only with until_break
 		lastHit = h;
 		stopReason = "breakpoint";
 		waitFinished = true;
@@ -1791,9 +2349,12 @@ void ArclMcpServer::onHit(std::span<const TclObject> tokens)
 		execute("\x01stopped");
 		return;
 	}
-	if (id == "tmp") return;
-	// running continuously (or a step): stop like a normal breakpoint
 	lastHit = h;
+	if (stepCont) {
+		stepHit = true; // during a single step (reported with until_break)
+		return;
+	}
+	// running continuously (arcl_resume): stop like a debugger breakpoint
 	breakNow();
 }
 
@@ -1853,7 +2414,7 @@ Json ArclMcpServer::breakpointJson(const Breakpoint& bp) const
 	j["id"] = bp.id;
 	j["type"] = bp.type;
 	j["space"] = bp.space;
-	j["address"] = hex(unsigned(bp.address), bp.space == "io" ? 2 : 4);
+	j["address"] = hex0x(unsigned(bp.address), bp.space == "io" ? 2 : 4);
 	j["length"] = bp.length;
 	j["hits"] = bp.hits;
 	return j;
@@ -1867,6 +2428,8 @@ void ArclMcpServer::toolBreakpoint(const Json& args, Reply reply)
 		Breakpoint bp;
 		bp.type = args.has("type") ? args["type"].getString() : "exec";
 		bp.space = args.has("space") ? args["space"].getString() : "memory";
+		bp.type = lower(bp.type);
+		bp.space = lower(bp.space);
 		if (bp.type != "exec" && bp.type != "read" && bp.type != "write" && bp.type != "access") {
 			throw ArclError("type: exec, read, write or access");
 		}
@@ -1878,15 +2441,18 @@ void ArclMcpServer::toolBreakpoint(const Json& args, Reply reply)
 		int limit = (bp.space == "io") ? 0x100 : 0x10000;
 		if (bp.address < 0 || bp.address >= limit) throw ArclError("address out of range");
 		if (bp.length < 1 || bp.address + bp.length > limit) throw ArclError("length goes past the end of the space");
-		if (bp.type == "exec" && bp.length > 64) throw ArclError("exec: length at most 64");
+		if (bp.type == "exec" && bp.length > 64) throw ArclError("exec: length at most 64", "limit_exceeded");
 		bp.id = nextBpId++;
 		installBreakpoint(bp);
+		r["id"] = bp.id;
 		r["breakpoint"] = breakpointJson(bp);
 		breakpoints[bp.id] = std::move(bp);
 	} else if (action == "remove") {
-		int id = int(args["id"].getInt(-1));
+		const auto& idArg = args.has("id") ? args["id"] : args["bp_id"]; // (bp_id: old name)
+		if (!idArg.isInt()) throw ArclError("remove: give the 'id' that add returned");
+		int id = int(idArg.getInt());
 		auto it = breakpoints.find(id);
-		if (it == breakpoints.end()) throw ArclError("no breakpoint with id " + std::to_string(id));
+		if (it == breakpoints.end()) throw ArclError("no breakpoint with id " + std::to_string(id), "not_found");
 		uninstallBreakpoint(it->second);
 		r["removed"] = id;
 		breakpoints.erase(it);
@@ -1914,12 +2480,12 @@ void ArclMcpServer::toolRegisters(Reply reply)
 	for (const char* n : WORD_REGS) {
 		std::string lower(n);
 		for (auto& c : lower) c = char(tolower(c));
-		regs[lower] = hex(unsigned(std::stoi(tcl(std::string("reg ") + n))), 4);
+		regs[lower] = hex0x(unsigned(std::stoi(tcl(std::string("reg ") + n))), 4);
 	}
 	for (const char* n : {"I", "R", "IM", "IFF"}) {
 		std::string lower(n);
 		for (auto& c : lower) c = char(tolower(c));
-		regs[lower] = hex(unsigned(std::stoi(tcl(std::string("reg ") + n))), 2);
+		regs[lower] = hex0x(unsigned(std::stoi(tcl(std::string("reg ") + n))), 2);
 	}
 	r["registers"] = regs;
 	int f = std::stoi(tcl("reg F"));
@@ -1963,7 +2529,7 @@ void ArclMcpServer::toolWriteRegisters(const Json& args, Reply reply)
 	Json written = Json::object();
 	for (const auto& [n, v] : todo) {
 		tcl("reg " + n + " " + std::to_string(v));
-		written[n] = hex(unsigned(v), v > 0xFF ? 4 : 2);
+		written[n] = hex0x(unsigned(v), words.contains(n) ? 4 : 2);
 	}
 	toolRegisters([reply, written](Json r, bool e) {
 		r["written"] = written;
@@ -1971,21 +2537,31 @@ void ArclMcpServer::toolWriteRegisters(const Json& args, Reply reply)
 	});
 }
 
-void ArclMcpServer::toolReadMem(const Json& args, Reply reply)
+// The size of an openMSX debuggable, not_found when there is none of that name.
+unsigned ArclMcpServer::spaceSize(const std::string& space)
 {
-	std::string space = args.has("space") ? args["space"].getString() : "memory";
 	auto list = tclObj("debug list");
 	auto& interp = reactor.getInterpreter();
 	bool found = false;
 	for (unsigned i = 0; i < list.getListLength(interp); ++i) {
 		if (list.getListIndex(interp, i).getString() == space) { found = true; break; }
 	}
-	if (!found) throw ArclError("unknown space '" + space + "' (see 'debug list' names, e.g. memory, VRAM)");
-	unsigned size = unsigned(std::stoul(tclObj(makeTclList("debug", "size", space).getString()).getString().data()));
+	if (!found) {
+		throw ArclError("unknown space '" + space + "' (see 'debug list' names, e.g. memory, VRAM)", "not_found");
+	}
+	return unsigned(std::stoul(tclObj(makeTclList("debug", "size", space).getString()).getString().data()));
+}
+
+void ArclMcpServer::toolReadMem(const Json& args, Reply reply)
+{
+	std::string space = args.has("space") ? args["space"].getString() : "memory";
+	unsigned size = spaceSize(space);
+	if (!args.has("address")) throw ArclError("address is required");
 	int address = parseAddress(args["address"], "address");
-	int length = int(args["length"].getInt(256));
-	if (length < 1 || length > 4096) throw ArclError("length: 1..4096");
+	int length = int((args.has("length") ? args["length"] : args["count"]).getInt(256));
+	if (length < 1 || length > 4096) throw ArclError("length: 1..4096", length > 4096 ? "limit_exceeded" : "bad_argument");
 	if (address < 0 || unsigned(address) >= size) throw ArclError("address outside the space (size " + std::to_string(size) + ")");
+	auto& interp = reactor.getInterpreter();
 	std::vector<uint8_t> data;
 	unsigned a = unsigned(address);
 	int left = length;
@@ -2001,51 +2577,61 @@ void ArclMcpServer::toolReadMem(const Json& args, Reply reply)
 	Json dump = Json::array();
 	int width = size > 0x10000 ? 5 : 4;
 	for (size_t i = 0; i < data.size(); i += 16) {
-		std::string line = hex((unsigned(address) + unsigned(i)) % size, width) + ":";
+		std::string line = hex0x((unsigned(address) + unsigned(i)) % size, width) + ":";
 		std::string ascii;
 		for (size_t j = i; j < std::min(data.size(), i + 16); ++j) {
-			line += " " + hex(data[j], 2);
+			line += " " + hexByte(data[j]);
 			ascii += (data[j] >= 0x20 && data[j] < 0x7F) ? char(data[j]) : '.';
 		}
 		dump.push(line + "  " + ascii);
 	}
-	for (auto b : data) hexs += hex(b, 2);
+	for (auto b : data) hexs += hexByte(b);
 	Json r = Json::object();
 	r["space"] = space;
-	r["address"] = hex(unsigned(address), width);
+	r["address"] = hex0x(unsigned(address), width);
 	r["length"] = int64_t(data.size());
-	r["hex"] = hexs;
-	r["dump"] = dump;
+	r["data"] = hexs;  // spec 12.4
+	r["dump"] = dump;  // (16 bytes per line + ASCII, for reading)
 	reply(r, false);
 }
 
 void ArclMcpServer::toolWriteMem(const Json& args, Reply reply)
 {
 	std::string space = args.has("space") ? args["space"].getString() : "memory";
+	if (!args.has("address")) throw ArclError("address is required");
 	int address = parseAddress(args["address"], "address");
 	std::vector<uint8_t> data;
-	const auto& d = args["data"];
-	if (d.isString()) {
+	// spec 12.4: 'data' (hex string); old names data_hex / hex, or a list of bytes
+	const Json* d = &args["data"];
+	if (d->isNull()) d = &args["data_hex"];
+	if (d->isNull()) d = &args["hex"];
+	if (d->isString()) {
 		std::string h;
-		for (char c : d.getString()) if (isxdigit(static_cast<unsigned char>(c))) h += c;
+		for (char c : d->getString()) {
+			if (isxdigit(static_cast<unsigned char>(c))) h += c;
+			else if (c != ' ' && c != ',' && c != '\t') throw ArclError(std::string("data: '") + c + "' is not a hex digit");
+		}
 		if (h.size() % 2) throw ArclError("data: odd number of hex digits");
 		for (size_t i = 0; i < h.size(); i += 2) data.push_back(uint8_t(std::stoi(h.substr(i, 2), nullptr, 16)));
-	} else {
-		for (const auto& e : d.getArray()) {
+	} else if (d->isArray()) {
+		for (const auto& e : d->getArray()) {
 			int v = parseAddress(e, "data");
 			if (v < 0 || v > 255) throw ArclError("data: bytes are 0..255");
 			data.push_back(uint8_t(v));
 		}
+	} else {
+		throw ArclError("data: give a hex string (\"3e01c9\")");
 	}
-	if (data.empty() || data.size() > 4096) throw ArclError("data: 1..4096 bytes");
-	unsigned size = unsigned(std::stoul(tclObj(makeTclList("debug", "size", space).getString()).getString().data()));
+	if (data.empty()) throw ArclError("data: no bytes");
+	if (data.size() > 4096) throw ArclError("data: at most 4096 bytes", "limit_exceeded");
+	unsigned size = spaceSize(space);
 	if (address < 0 || unsigned(address) >= size) throw ArclError("address outside the space");
 	for (size_t i = 0; i < data.size(); ++i) {
 		(void)tclObj(makeTclList("debug", "write", space, (unsigned(address) + unsigned(i)) % size, data[i]).getString());
 	}
 	Json r = Json::object();
 	r["space"] = space;
-	r["address"] = hex(unsigned(address), size > 0x10000 ? 5 : 4);
+	r["address"] = hex0x(unsigned(address), size > 0x10000 ? 5 : 4);
 	r["written"] = int64_t(data.size());
 	reply(r, false);
 }
@@ -2070,8 +2656,8 @@ void ArclMcpServer::toolDisasm(const Json& args, Reply reply)
 			bytes += std::string(l.getListIndex(interp, j).getString());
 		}
 		Json e = Json::object();
-		e["address"] = hex(a, 4);
-		e["bytes"] = bytes;
+		e["address"] = hex0x(a, 4);
+		e["bytes"] = lower(bytes);
 		e["text"] = text;
 		if (int(a) == pc) e["pc"] = true;
 		lines.push(e);
@@ -2093,23 +2679,24 @@ void ArclMcpServer::toolStack(const Json& args, Reply reply)
 		int lo = std::stoi(tcl("debug read memory " + std::to_string(a)));
 		int hi = std::stoi(tcl("debug read memory " + std::to_string((a + 1) & 0xFFFF)));
 		Json e = Json::object();
-		e["address"] = hex(a, 4);
-		e["value"] = hex(unsigned(lo | (hi << 8)), 4);
+		e["address"] = hex0x(a, 4);
+		e["value"] = hex0x(unsigned(lo | (hi << 8)), 4);
 		words.push(e);
 	}
 	Json r = Json::object();
-	r["sp"] = hex(unsigned(sp), 4);
+	r["sp"] = hex0x(unsigned(sp), 4);
 	r["words"] = words;
 	reply(r, false);
 }
 
-void ArclMcpServer::stepOnce(bool over, int maxFrames, std::function<void(const std::string& reason)> k)
+void ArclMcpServer::stepOnce(bool over, int maxFrames, bool untilBreak,
+                             std::function<void(const std::string& reason)> k)
 {
 	if (!MSXCPUInterface::isBreaked()) {
 		// Stop first; start stepping only after that BREAK event has been
 		// delivered (else it would look like the end of the step).
 		breakNow();
-		stepCont = [this, over, maxFrames, k] { stepOnce(over, maxFrames, k); };
+		stepCont = [this, over, maxFrames, untilBreak, k] { stepOnce(over, maxFrames, untilBreak, k); };
 		execute("\x01stepped");
 		return;
 	}
@@ -2133,13 +2720,20 @@ void ArclMcpServer::stepOnce(bool over, int maxFrames, std::function<void(const 
 		                       "-command", makeTclList("__arcl_hit", "tmp", "exec", "memory"));
 		tmp.osIds.emplace_back(tclObj(cmd.getString()).getString());
 		tempBp = std::move(tmp);
+		// the temporary breakpoint ends it with "step"; a user breakpoint
+		// inside the call with "breakpoint" (only with until_break)
 		runFrames(maxFrames, nullptr, [this, k](const std::string& reason, int) {
 			if (tempBp) { uninstallBreakpoint(*tempBp); tempBp.reset(); }
-			k(reason == "breakpoint" ? "stepped_over" : reason);
-		}, true);
+			k(reason);
+		}, untilBreak);
 		return;
 	}
-	stepCont = [k] { k("step"); };
+	stepHit = false;
+	stepCont = [this, k, untilBreak] {
+		bool hit = stepHit;
+		stepHit = false;
+		k(hit && untilBreak ? "breakpoint" : "step");
+	};
 	tcl("after break __arcl_stepped");
 	tcl("debug step");
 }
@@ -2148,28 +2742,35 @@ void ArclMcpServer::toolStep(const Json& args, Reply reply)
 {
 	int count = int(args["count"].getInt(1));
 	bool over = args["over"].getBool(false);
-	int maxFrames = int(args["max_frames"].getInt(600));
-	if (count < 1 || count > 1000) throw ArclError("count: 1..1000");
-	if (maxFrames < 1 || maxFrames > MAX_RUN_FRAMES) throw ArclError("max_frames out of range");
+	// 'frames': the most a step over may run (old name 'max_frames')
+	int maxFrames = framesArg(args, 600, "max_frames");
+	bool untilBreak = untilBreakArg(args);
+	if (count < 1 || count > 1000) throw ArclError("count: 1..1000", count > 1000 ? "limit_exceeded" : "bad_argument");
 	int startFrame = frame();
 	auto done = std::make_shared<int>(0);
 	auto next = std::make_shared<std::function<void(const std::string&)>>();
-	*next = [this, count, over, maxFrames, startFrame, done, next, reply](const std::string& reason) {
+	// (stepOnce works on copies of *next, so *next can be cleared at the end
+	// to break the reference cycle)
+	*next = [this, count, over, maxFrames, untilBreak, startFrame, done,
+	         next, reply](const std::string& reason) {
 		++*done;
-		bool stop = (reason != "step" && reason != "stepped_over");
-		if (*done < count && !stop) {
-			stepOnce(over, maxFrames, *next);
+		if (*done < count && reason == "step") {
+			stepOnce(over, maxFrames, untilBreak, *next);
 			return;
 		}
+		*next = nullptr;
 		toolRegisters([reply, reason, done, startFrame, this](Json r, bool e) {
 			r["steps"] = *done;
+			// "step", "breakpoint" (until_break) or "frames" (a step over
+			// that did not come back within 'frames')
 			r["stop_reason"] = reason;
 			r["frames_used"] = std::max(0, frame() - startFrame);
+			if (reason == "breakpoint") r["break"] = lastHit;
 			reply(r, e);
 		});
 		processQueue();
 	};
-	stepOnce(over, maxFrames, *next);
+	stepOnce(over, maxFrames, untilBreak, *next);
 }
 
 } // namespace openmsx

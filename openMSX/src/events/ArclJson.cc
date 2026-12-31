@@ -21,14 +21,7 @@ int64_t Json::getInt(int64_t def) const
 {
 	if (auto* i = std::get_if<int64_t>(&v)) return *i;
 	if (auto* d = std::get_if<double>(&v)) return int64_t(std::llround(*d));
-	if (auto* s = std::get_if<std::string>(&v)) {
-		// accept "0x1234", "1234h"? keep to C conventions: 0x.., decimal
-		try {
-			size_t pos = 0;
-			auto r = std::stoll(*s, &pos, 0);
-			if (pos == s->size()) return r;
-		} catch (...) {}
-	}
+	// (strings are not numbers: addresses go through the ARCL address parser)
 	return def;
 }
 

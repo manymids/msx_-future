@@ -2,7 +2,8 @@
 #define ARCLMCPSERVER_HH
 
 // ARCL (AI Retro Computer Laboratory) MCP server for openMSX.
-// See arcl_common_spec.md (v0.5) at the root of this repository.
+// See arcl_common_spec.md (v0.6, chapter 12 "unified profile") at the root
+// of this repository.
 //
 //  - Transport: MCP (JSON-RPC 2.0, one message per line) on stdin/stdout,
 //    enabled with '-mcp'. Everything openMSX itself would print on stdout
@@ -26,6 +27,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace openmsx {
@@ -112,6 +114,10 @@ private:
 	// tool implementations
 	void toolRun(const Json& args, Reply reply);
 	void toolStatus(Reply reply);
+	void toolSaveState(const Json& args, Reply reply);
+	void toolLoadState(const Json& args, Reply reply);
+	[[nodiscard]] std::pair<std::string, std::string> stateFile(const Json& args);
+	void toolAudioRecord(const Json& args, Reply reply);
 	void toolScreenshot(const Json& args, Reply reply);
 	void toolKey(const Json& args, Reply reply);
 	void toolType(const Json& args, Reply reply);
@@ -131,6 +137,7 @@ private:
 	void toolStack(const Json& args, Reply reply);
 	void toolBreakpoint(const Json& args, Reply reply);
 	void toolStep(const Json& args, Reply reply);
+	[[nodiscard]] unsigned spaceSize(const std::string& space);
 
 	// breakpoints / watchpoints created by ARCL
 	struct Breakpoint {
@@ -156,13 +163,21 @@ private:
 	Json lastHit;
 	// single stepping (arcl_step): continuation after 'debug step' broke again
 	std::function<void()> stepCont;
-	void stepOnce(bool over, int maxFrames, std::function<void(const std::string& reason)> k);
+	bool stepHit = false; // a user breakpoint / watchpoint fired during a single step
+	void stepOnce(bool over, int maxFrames, bool untilBreak,
+	              std::function<void(const std::string& reason)> k);
 
 	// helpers
 	struct KeyPos { int row; int bit; };
-	[[nodiscard]] static std::optional<KeyPos> lookupKey(std::string_view name);
-	void keyDown(const std::string& name, KeyPos pos);
-	void keyUp(const std::string& name, KeyPos pos);
+	struct KeyDef {
+		std::string name; // canonical (lower case)
+		std::vector<KeyPos> positions; // (f6-f10: SHIFT + f1-f5)
+	};
+	[[nodiscard]] std::optional<KeyDef> lookupKey(std::string_view name);
+	[[nodiscard]] std::optional<KeyPos> symbolKey(char ch);
+	[[nodiscard]] std::string keyName(int row, int bit);
+	void keyDown(const KeyDef& key);
+	void keyUp(const KeyDef& key);
 	struct Console {
 		std::string mode;
 		int columns = 0;
@@ -179,9 +194,14 @@ private:
 	std::deque<std::string> queue;
 	std::optional<Wait> wait;
 	bool waitFinished = false;
-	bool forceIgnoreHits = false; // arcl_run until_break=false
 	std::string stopReason;
-	std::map<std::string, KeyPos> heldKeys; // by ARCL
+	std::map<std::string, std::vector<KeyPos>> heldKeys; // by ARCL
+	// The picture saved with a state, shown by arcl_screenshot after a load
+	// until the next frame is drawn (the renderer of a loaded machine has
+	// none yet).
+	struct Picture { unsigned w = 0, h = 0; std::vector<uint32_t> pixels; };
+	std::optional<Picture> loadedPicture;
+	bool loadedPictureOld = false; // the machine ran since: only while no frame is drawn
 	ArclStdio stdio; // first: takes over stdout before anything is printed
 	bool initialized = false;
 	bool renderAllRequested = false;
