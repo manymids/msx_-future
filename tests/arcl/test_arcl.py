@@ -474,6 +474,24 @@ def main():
     s, e, _ = c.tool('arcl_write_registers', {'registers': {'a': 0x56, 'xyz': 1}})
     check('unknown register refused, nothing written', e and code(s) == 'bad_argument', s)
 
+    # audio (spec 12.8): silence, then a PSG tone set through the I/O ports
+    s, e, _ = c.tool('arcl_audio_record', {'frames': 10})
+    check('audio_record: silence', not e and s['frames_used'] == 10 and s['silent'] is True and
+          s['first_sound_sample'] is None and s['peak'] == 0 and s['rate'] > 0 and s['samples'] > 0, s)
+    for reg, val in ((0, 0x40), (1, 0), (7, 0xBE), (8, 0x0F)):  # tone A on, volume 15
+        c.tool('arcl_write_mem', {'space': 'ioports', 'address': 0xA0, 'data': '%02x' % reg})
+        c.tool('arcl_write_mem', {'space': 'ioports', 'address': 0xA1, 'data': '%02x' % val})
+    s, e, _ = c.tool('arcl_audio_record', {'frames': 10, 'path': 'arcl_test_tone.wav'})
+    check('audio_record: a tone, saved as WAV under the root', not e and s['silent'] is False and
+          s['peak'] > 0.05 and s['rms'] > 0.01 and isinstance(s['first_sound_sample'], int) and
+          os.path.exists(s['path']), s)
+    if not e and os.path.exists(s.get('path', '')):
+        os.remove(s['path'])
+    c.tool('arcl_write_mem', {'space': 'ioports', 'address': 0xA0, 'data': '08'})
+    c.tool('arcl_write_mem', {'space': 'ioports', 'address': 0xA1, 'data': '00'})
+    s, e, _ = c.tool('arcl_audio_record', {'path': 'x.wav'})
+    check('audio_record needs frames', e and code(s) == 'bad_argument', s)
+
     # breakpoints survive a state load
     s, e, _ = c.tool('arcl_save_state', {'slot': 'arcltest'})
     savestates.add(s.get('path', ''))

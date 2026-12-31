@@ -14,6 +14,7 @@
 #include "MSXCPUInterface.hh"
 #include "MSXException.hh"
 #include "MSXJoystick.hh"
+#include "MSXMixer.hh"
 #include "MSXMotherBoard.hh"
 #include "Mouse.hh"
 #include "PNG.hh"
@@ -35,6 +36,7 @@
 #include <array>
 #include <cerrno>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -772,6 +774,15 @@ void ArclMcpServer::registerTools()
 	    R"J({"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"args":{"type":"object"}},"required":["tool"]}},)J" R"J("until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"})J" R"J(},"required":["steps"]})J",
 	    [this](const Json& a, Reply r) { toolInputMacro(a, std::move(r)); });
 
+	add("arcl_audio_record", 0, "Observation",
+	    "Records the machine's mixed sound output while advancing 'frames' frames "
+	    "(required). Returns frames_used, peak and rms (0..1), silent, first_sound_sample "
+	    "(index of the first sample that differs from silence; null when silent), rate "
+	    "(samples per second) and samples. 'path' also saves it as a WAV file under the "
+	    "MCP root (-mcp-root).",
+	    R"J({"type":"object","properties":{"frames":{"type":"integer","minimum":1,"description":"frames to record"},"path":{"type":"string","description":"save as WAV (name ending in .wav) under the MCP root"},"until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"}},"required":["frames"]})J",
+	    [this](const Json& a, Reply r) { toolAudioRecord(a, std::move(r)); });
+
 	// L1
 	add("arcl_console_read", 1, "Observation",
 	    "The text screen (SCREEN 0 width 40/80, SCREEN 1) as UTF-8 'lines' (and 'text'), "
@@ -994,6 +1005,7 @@ void ArclMcpServer::toolStatus(Reply reply)
 		f.push("exact_break");  // hits stop at the instruction
 		f.push("named_states"); // arcl_save_state slot names
 		f.push("state_paths");  // ... and host paths under -mcp-root
+		f.push("audio");        // arcl_audio_record
 		r["features"] = f;
 	}
 	try { r["video_source"] = tcl("set videosource"); } catch (...) {}
@@ -1943,6 +1955,125 @@ void ArclMcpServer::toolInputMacro(const Json& args, Reply reply)
 		});
 	};
 	(*step)(0);
+}
+
+// --- audio (spec 12.8) -----------------------------------------------------
+
+struct WavStats {
+	unsigned rate = 0, channels = 0;
+	size_t samples = 0; // per channel
+	double peak = 0.0, rms = 0.0;
+	std::optional<size_t> firstSound;
+};
+
+// 16-bit PCM WAV as written by openMSX's 'record -audioonly'
+static std::optional<WavStats> wavStats(const std::string& file)
+{
+	std::ifstream in(file, std::ios::binary);
+	std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), {});
+	auto u32 = [&](size_t p) { return uint32_t(d[p] | (d[p + 1] << 8) | (d[p + 2] << 16) | (uint32_t(d[p + 3]) << 24)); };
+	auto u16 = [&](size_t p) { return unsigned(d[p] | (d[p + 1] << 8)); };
+	if (d.size() < 12 || std::memcmp(d.data(), "RIFF", 4) != 0 || std::memcmp(d.data() + 8, "WAVE", 4) != 0) {
+		return std::nullopt;
+	}
+	WavStats st;
+	unsigned bits = 0;
+	size_t pos = 12, dataPos = 0, dataLen = 0;
+	while (pos + 8 <= d.size()) {
+		uint32_t len = u32(pos + 4);
+		if (std::memcmp(d.data() + pos, "fmt ", 4) == 0 && pos + 8 + 16 <= d.size()) {
+			st.channels = u16(pos + 10);
+			st.rate = u32(pos + 12);
+			bits = u16(pos + 22);
+		} else if (std::memcmp(d.data() + pos, "data", 4) == 0) {
+			dataPos = pos + 8;
+			dataLen = std::min<size_t>(len, d.size() - dataPos);
+			break;
+		}
+		pos += 8 + len + (len & 1);
+	}
+	if (bits != 16 || st.channels == 0 || !dataPos) return std::nullopt;
+	size_t n = dataLen / (2 * st.channels);
+	st.samples = n;
+	double sum = 0.0, base = 0.0;
+	static constexpr double SILENCE = 2.0 / 32768.0; // (a step or two of noise)
+	for (size_t i = 0; i < n; ++i) {
+		double v = 0.0;
+		for (unsigned ch = 0; ch < st.channels; ++ch) {
+			auto raw = int16_t(u16(dataPos + 2 * (i * st.channels + ch)));
+			v += raw / 32768.0;
+		}
+		v /= st.channels;
+		if (i == 0) base = v; // (a constant level is silence too)
+		st.peak = std::max(st.peak, std::abs(v));
+		sum += v * v;
+		if (!st.firstSound && std::abs(v - base) > SILENCE) st.firstSound = i;
+	}
+	st.rms = n ? std::sqrt(sum / double(n)) : 0.0;
+	return st;
+}
+
+void ArclMcpServer::toolAudioRecord(const Json& args, Reply reply)
+{
+	if (!args.has("frames")) throw ArclError("frames is required (the frames to record)");
+	int frames = framesArg(args, 1);
+	bool untilBreak = untilBreakArg(args);
+	namespace fs = std::filesystem;
+	std::string file;
+	bool keep = args.has("path");
+	if (keep) {
+		file = resolvePath(args["path"].getString());
+		if (!file.ends_with(".wav") && !file.ends_with(".WAV")) {
+			throw ArclError("path: give a file name ending in .wav");
+		}
+		std::error_code ec;
+		auto parent = fs::path(file).parent_path();
+		if (!parent.empty()) fs::create_directories(parent, ec);
+	} else {
+		file = (fs::temp_directory_path() /
+		        ("openmsx-arcl-" + std::to_string(ArclStdio::processId()) + ".wav")).string();
+	}
+	auto* b = board();
+	if (!b) throw ArclError("no machine", "internal");
+	if (tcl("record status").find("recording") != std::string::npos) {
+		throw ArclError("openMSX is already recording ('record stop' first)", "busy");
+	}
+	b->getMSXMixer().updateStream(b->getCurrentTime()); // (what came before is not recorded)
+	tcl(makeTclList("record", "start", "-audioonly", file).getString());
+	auto finish = [this, file, keep, reply](const std::string& reason, int used) {
+		// (the mixer hands out its samples in blocks of 512, so 'samples' is
+		// a multiple of 512: up to ~12 ms less than the frames at 44.1 kHz)
+		if (auto* bb = board()) bb->getMSXMixer().updateStream(bb->getCurrentTime());
+		try { tcl("record stop"); } catch (...) {}
+		auto st = wavStats(file);
+		if (!keep) {
+			std::error_code ec;
+			fs::remove(file, ec);
+		}
+		Json r = Json::object();
+		r["stop_reason"] = reason;
+		r["frames_used"] = used;
+		if (!st) {
+			r["error"] = errorObject("internal", "could not read the recording");
+			reply(r, true);
+			return;
+		}
+		r["peak"] = st->peak;
+		r["rms"] = st->rms;
+		r["silent"] = !st->firstSound.has_value();
+		r["first_sound_sample"] = st->firstSound ? Json(uint64_t(*st->firstSound)) : Json();
+		r["rate"] = st->rate;
+		r["channels"] = st->channels;
+		r["samples"] = uint64_t(st->samples);
+		if (keep) r["path"] = file;
+		reply(r, false);
+	};
+	try {
+		runFrames(frames, nullptr, finish, untilBreak);
+	} catch (...) {
+		try { tcl("record stop"); } catch (...) {}
+		throw;
+	}
 }
 
 // --- L1 ---------------------------------------------------------------------
