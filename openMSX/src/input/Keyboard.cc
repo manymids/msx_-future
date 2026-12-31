@@ -1748,6 +1748,24 @@ void Keyboard::MsxKeyEventQueue::executeUntil(EmuTime time)
 }
 
 
+// ARCL (MCP server) queries
+
+size_t Keyboard::arclTypingLeft() const
+{
+	const auto& t = keyTypeCmd.pendingText();
+	return size_t(std::ranges::count_if(t, [](char c) {
+		return (static_cast<unsigned char>(c) & 0xC0) != 0x80; }));
+}
+
+std::optional<std::pair<int, int>> Keyboard::arclKeyFor(unsigned unicode, bool withShift) const
+{
+	auto info = unicodeKeymap.get(unicode);
+	if (!info.isValid()) return std::nullopt;
+	uint8_t want = withShift ? UnicodeKeymap::KeyInfo::SHIFT_MASK : 0;
+	if (info.modMask != want) return std::nullopt;
+	return std::pair<int, int>{info.pos.getRow(), info.pos.getColumn()};
+}
+
 // class KeyInserter
 
 Keyboard::KeyInserter::KeyInserter(

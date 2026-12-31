@@ -16,8 +16,10 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -56,6 +58,15 @@ class Keyboard final : private MSXEventListener, private StateChangeListener
 public:
 	/** Is the 'type' command still typing (ARCL waits for it)? */
 	[[nodiscard]] bool isTyping() const { return keyTypeCmd.isActive(); }
+	/** ARCL: characters (code points) the 'type' command has not typed yet. */
+	[[nodiscard]] size_t arclTypingLeft() const;
+	/** ARCL: can the keyboard layout type this character at all? */
+	[[nodiscard]] bool arclCanType(unsigned unicode) const {
+		return unicodeKeymap.get(unicode).isValid();
+	}
+	/** ARCL: the key matrix position (row, column) that types this character
+	  * without modifiers (or with SHIFT only, when 'withShift'). */
+	[[nodiscard]] std::optional<std::pair<int, int>> arclKeyFor(unsigned unicode, bool withShift) const;
 
 	static constexpr int MAX_KEYSYM = 0x150;
 	enum class Matrix : uint8_t { MSX, SVI, CVJOY, SEGA, NUM };
@@ -174,6 +185,7 @@ private:
 			    StateChangeDistributor& stateChangeDistributor,
 			    Scheduler& scheduler);
 		[[nodiscard]] bool isActive() const { return isPending().has_value(); }
+		[[nodiscard]] const std::string& pendingText() const { return text_utf8; } // (ARCL)
 		template<typename Archive>
 		void serialize(Archive& ar, unsigned version);
 
