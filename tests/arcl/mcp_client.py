@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal MCP (stdio) client for testing the openMSX ARCL server."""
+"""Minimal MCP (stdio) client for testing the openMSX ARCL server (spec v0.6)."""
 import base64
 import glob
 import json
@@ -53,6 +53,26 @@ class Client:
         self.p.stdin.flush()
 
     def call(self, method, params=None, timeout=300):
+        msg = self.request(method, params, timeout)
+        if 'error' in msg:
+            raise RuntimeError('%s: %s' % (method, msg['error']))
+        return msg['result']
+
+    def send_line(self, line):
+        """Sends a raw line (e.g. broken JSON)."""
+        self.p.stdin.write(line + '\n')
+        self.p.stdin.flush()
+
+    def read_message(self, timeout=60):
+        """The next message from the server (None on timeout)."""
+        box = []
+        t = threading.Thread(target=lambda: box.append(self.p.stdout.readline()))
+        t.start()
+        t.join(timeout)
+        return json.loads(box[0]) if box and box[0] else None
+
+    def request(self, method, params=None, timeout=300):
+        """The whole JSON-RPC reply (result or error), without raising on an error."""
         i = self.next_id
         self.next_id += 1
         self.p.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': i, 'method': method,
@@ -75,10 +95,7 @@ class Client:
         t.join(timeout)
         if 'msg' not in result:
             raise RuntimeError('no reply to %s (%s)' % (method, 'eof' if result else 'timeout'))
-        msg = result['msg']
-        if 'error' in msg:
-            raise RuntimeError('%s: %s' % (method, msg['error']))
-        return msg['result']
+        return result['msg']
 
     def tool(self, name, args=None):
         """Returns (structuredContent, isError, images)."""

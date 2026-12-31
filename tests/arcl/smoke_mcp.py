@@ -40,21 +40,23 @@ def main():
           all(n in names for n in ['arcl_run', 'arcl_screenshot', 'arcl_console_read', 'arcl_registers']),
           names)
     s, e, _ = c.tool('arcl_status')
-    check('status: machine msx, stopped at frame 0',
-          s.get('machine') == 'msx' and s.get('state') == 'stopped' and s.get('frame') == 0, s)
+    check('status: machine msx, paused at frame 0, ARCL spec 0.6',
+          s.get('machine') == 'msx' and s.get('state') == 'paused' and s.get('frame') == 0 and
+          s.get('arcl_spec') == '0.6', s)
     print('  openMSX messages go to: %s' % s.get('openmsx_log'))
     s, e, _ = c.tool('arcl_run', {'frames': 120})
     check('arcl_run 120 frames', s.get('frames_used') == 120 and s.get('frame') == 120, s)
     s, e, _ = c.tool('arcl_registers')
-    check('arcl_registers', not e and len(s['registers']['pc']) == 4, s)
+    check('arcl_registers', not e and s['registers']['pc'].startswith('0x') and len(s['registers']['pc']) == 6, s)
     s, e, _ = c.tool('arcl_read_mem', {'address': 0, 'length': 16})
-    check('arcl_read_mem (BIOS ROM)', not e and len(s['hex']) == 32, s)
+    check('arcl_read_mem (BIOS ROM)', not e and len(s['data']) == 32 and s['address'] == '0x0000', s)
     s, e, imgs = c.tool('arcl_screenshot', {'w': 32, 'h': 16, 'scale': 2})
     check('arcl_screenshot: image or a clean error',
-          (not e and len(imgs) == 1) or (e and 'error' in s), s)
+          (not e and len(imgs) == 1) or (e and isinstance(s.get('error'), dict) and 'code' in s['error']), s)
     for bad in ['C:/x.png', 'a\\b.png', 'CON.png', 'lpt1', '../x.png', '/x.png', 'a/b. ']:
         s, e, _ = c.tool('arcl_screenshot', {'path': bad})
-        check('path refused: %r' % bad, e and 'path' in s.get('error', ''), s)
+        err = s.get('error') or {}
+        check('path refused: %r' % bad, e and err.get('code') == 'path_denied' and 'path' in err.get('message', ''), s)
     s, e, _ = c.tool('arcl_run', {'frames': 30})
     check('still responsive after errors', s.get('frames_used') == 30, s)
 
