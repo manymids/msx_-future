@@ -8,7 +8,7 @@
 - `openMSX/` … openMSX 本体（upstream コミット `1682d556a5e5` を取り込み、V9968 対応を追加）
 - `tests/v9968/` … V9968 機能の自動テストと RTL 照合スクリプト（`rtl/tb_cmd_speed.v` はコマンド速度の測定ベンチ）
 - `tests/arcl/` … ARCL（MCP）インタフェースのテスト
-- `arcl_common_spec.md` … ARCL 共通仕様 v0.5
+- `arcl_common_spec.md` … ARCL 共通仕様 v0.6（12 章 統一プロファイル）
 
 仕様の一次資料は V9968_Cartridge リポジトリの
 `doc/manual/V9968_MSX-VIDEO_Technical_data_Book(.pdf/_EN.pdf)`（2026.10 版）です。
@@ -280,7 +280,8 @@ Windows 11 の WSL2 は GUI（WSLg）にも対応しているので、Linux 版�
 
 ## AI 向けインタフェース（ARCL / MCP）
 
-[ARCL 共通仕様 v0.5](arcl_common_spec.md) の MCP サーバを openMSX 本体に組み込んでいます（P0〜P1 と L2）。
+[ARCL 共通仕様 v0.6](arcl_common_spec.md) の MCP サーバを openMSX 本体に組み込んでいます（P0〜P1、L2、`arcl_audio_record`）。
+12 章「統一プロファイル」に合わせてあり、`arcl_status` の `arcl_spec` は `"0.6"` です。
 AI が考えている間は機械が進まず、時間はフレーム単位で AI が進めます。
 
 ```bash
@@ -290,9 +291,11 @@ openmsx -mcp -mcp-layers L0,L1 -machine C-BIOS_V9968_JP
 | オプション | 内容 |
 |---|---|
 | `-mcp` | stdin/stdout で MCP（JSON-RPC、1 行 1 メッセージ）を受け付ける。openMSX 自身の出力は stderr へ回す |
-| `-mcp-layers <list>` | 公開するレイヤ（`L0,L1,L2` / `0,1,2` / `all`）。Control は常に公開。既定は `L0`。無効なレイヤの tool は `tools/list` に出ず、呼んでもエラー |
+| `-mcp-layers <list>` | 公開するレイヤ（`L0,L1,L2` / `l0,l1` / `0,1,2` / `all`、大文字小文字は区別しない）。`control` は常に公開。既定は `L0`。無効なレイヤの tool は `tools/list` に出ず、呼ぶと JSON-RPC -32602 |
 | `-mcp-start stopped\|running` | 起動時の状態（既定 `stopped`：フレーム 0 で停止） |
-| `-mcp-root <dir>` | `arcl_screenshot` の `path` で保存できる場所（既定はカレントディレクトリ。絶対パスと `..` は拒否） |
+| `-mcp-root <dir>` | `arcl_screenshot`・`arcl_save_state`・`arcl_audio_record` の `path` の置き場所（既定はカレントディレクトリ。絶対パスと `..` は拒否） |
+
+ハブ（XNR hub など）から起動するときは、openMSX のオプションが 1 文字ダッシュ（`-mcp`、`-mcp-layers`）である点だけ機種ごとの起動行で吸収してください。
 
 Claude Code などの MCP クライアントには、例えば次のように登録します。
 
@@ -305,49 +308,77 @@ Windows での登録方法（`openmsx-mcp.exe`）は [MCP クライアントへ�
 
 - openMSX 自身のメッセージは stderr に出ます。stderr が無いときは `%TEMP%\openmsx-mcp.log`（Windows）に書きます（`arcl_status` の `openmsx_log` で場所が分かります）。
 - MCP の出力はバイナリで、改行は `\n` のまま（Windows でも `\r\n` には変換しません）。
-- `arcl_screenshot` の `path` は OS によらず同じ規則です：`/` 区切りの相対パスのみ。`..`、`:`（ドライブ名・代替データストリーム）、
-  `\`、Windows のデバイス名（`CON`、`NUL`、`COM1` など）、末尾が空白や `.` の名前は拒否します。
+- `path` は OS によらず同じ規則です：`/` 区切りの相対パスのみ。`..`、`:`（ドライブ名・代替データストリーム）、
+  `\`、Windows のデバイス名（`CON`、`NUL`、`COM1` など）、末尾が空白や `.` の名前は拒否します（`path_denied`）。
 
 | レイヤ | tool |
 |---|---|
-| Control | `arcl_run`（`frames`、L1 有効時は `text_match`）・`arcl_pause`・`arcl_resume`・`arcl_status`（`machine` = `"msx"`）・`arcl_reset`・`arcl_save_state`・`arcl_load_state` |
-| L0 | `arcl_screenshot`（`x`/`y`/`w`/`h` 切り出し、`scale` 整数倍・最近傍、`grid`、`path`/`inline`）・`arcl_key`・`arcl_type`・`arcl_mouse`・`arcl_joypad`・`arcl_clear_input`・`arcl_input_state`・`arcl_input_macro` |
-| L1 | `arcl_console_read`（SCREEN 0 の 40/80 桁・SCREEN 1 を VRAM から UTF-8 で、BIOS のカーソル位置付き）・`arcl_command`（入力 → プロンプト復帰まで実行 → 出力行） |
-| L2 | `arcl_registers`・`arcl_write_registers`（指定したものだけ）・`arcl_read_mem`/`arcl_write_mem`（`space` で `memory`・`VRAM`・`ioports` などのデバッガブルを指定）・`arcl_disasm`・`arcl_stack`・`arcl_breakpoint`（add/remove/clear/list、`type` = exec/read/write/access、`length`、`space` = memory/io）・`arcl_step`（`count`、`over` で CALL/RST/ブロック命令/HALT をまとめて実行） |
+| control | `arcl_run`（`frames`、`until_break`、L1 有効時は `text_match`）・`arcl_pause`・`arcl_resume`・`arcl_status`（`machine` = `"msx"`）・`arcl_reset`・`arcl_save_state`・`arcl_load_state`（`slot` か `path`） |
+| l0 | `arcl_screenshot`（`x`/`y`/`w`/`h` 切り出し、`scale` 整数倍・最近傍、`grid`、`path`/`inline`）・`arcl_key`・`arcl_type`・`arcl_mouse`・`arcl_joypad`・`arcl_clear_input`・`arcl_input_state`・`arcl_input_macro`・`arcl_audio_record` |
+| l1 | `arcl_console_read`（SCREEN 0 の 40/80 桁・SCREEN 1 を VRAM から UTF-8 で、BIOS のカーソル位置付き。グラフィックモードでは `lines` が空）・`arcl_command`（入力 → プロンプト復帰まで実行 → 出力行） |
+| l2 | `arcl_registers`・`arcl_write_registers`（指定したものだけ）・`arcl_read_mem`/`arcl_write_mem`（`space` で `memory`・`VRAM`・`ioports` などのデバッガブルを指定）・`arcl_disasm`・`arcl_stack`・`arcl_breakpoint`（add/remove/clear/list、`type` = exec/read/write/access、`length`、`space` = memory/io）・`arcl_step`（`count`、`over` で CALL/RST/ブロック命令/HALT をまとめて実行） |
 
-- **時間**：量子は VDP のフレーム（垂直同期 1 回）。`arcl_run` はホストの最高速で進め、フレームの先頭で
-  CPU ブレークにより正確に停止して応答します。すべての応答に `frame`（VDP のフレーム番号。リセットで 0、
-  ステートのロードで保存時の値に戻る）と `state`（`stopped` / `running`）が付き、機械を進める tool
-  （`arcl_run`、`tap`、`arcl_type`、`arcl_command`、`arcl_input_macro`）は `frames_used` と `stop_reason` を返します。
+- **応答**（12.1/12.2）：成功は JSON のテキストと `structuredContent`（画像は MCP の image ブロック）。tool の失敗は
+  `isError: true` と `{"error": {"code", "message"}}`（`bad_argument`・`unknown_key`・`layer_disabled`・`limit_exceeded`・
+  `unsupported`・`not_found`・`path_denied`・`busy`・`internal`）。すべての応答に `machine`（`"msx"`）・`frame`（VDP の
+  フレーム番号。リセットで 0、ステートのロードで保存時の値に戻る）・`state`（`paused` / `running`）・`running` が付きます。
+  未知の tool・公開していない tool・型の違う引数は JSON-RPC -32602、読めない行は -32700 で、次の行から受け付け続けます。
+- **時間**（12.3）：量子は VDP のフレーム（垂直同期 1 回）。機械を進める tool（`arcl_run`、`tap`、`arcl_type`、
+  `arcl_command`、`arcl_input_macro`、`arcl_audio_record`、`arcl_step`）は `frames_used` と `stop_reason`
+  （`frames` / `text_match` / `breakpoint` / `step`）を返します。ホストの最高速で進め、フレームの先頭で CPU ブレークにより
+  正確に止めます。`text_match` は呼んだ後に新しく現れた文字だけに反応します（画面に元からある文字は数えません）。
+- **番地**（12.4）：整数か、`0x`・`$`・`#` を前に、または `h` を後ろに付けた 16 進文字列。何も付かない文字列（`"4036"`）は
+  `bad_argument` です（以前は 10 進として読んでいました）。応答の番地とレジスタ値は `"0x4036"` の形（小文字）で、
+  そのまま入力に使えます。バイト列は読み書きとも `data`（小文字 16 進、`arcl_read_mem` は読みやすい `dump` も付く）。
 - **画面**：MCP 有効時は全フレームを描画するので、停止した時点のフレームがそのまま撮れます。座標は openMSX の
-  生出力（枠付き 320×240、512 ドット/インターレース時は 640×480）で、MSX の表示領域を `display_area` で返します。
-  撮れるのは表示中のビデオソースです（V9968 カートリッジの画面は `set videosource V9968` 後）。
-- **入力**：キーは名前（`A`、`RETURN`、`UP`、`SHIFT` など）か `row,bit`。記号はキー配列に依存するので
-  `arcl_type` を使います。ジョイスティック・マウスは未接続ならそのポートに自動で接続します。押したままの入力は
-  `arcl_input_state` で読み戻せ、人間のキー操作と同じキーマトリクスに合流します。
-- **デバッグ（L2）**：ブレークポイントと watchpoint の発火は命令単位で正確に止まります（フレーム境界まで待ちません）。
-  L2 が有効なときは `arcl_run` だけでなく機械を進めるすべての tool（`tap`・`arcl_type`・`arcl_command`・マクロ）が
-  発火で止まり、`stop_reason: "breakpoint"` と `break`（発火元の命令の PC と逆アセンブル、読み/書き、番地、値、
-  それを述べた一文）を返します。`arcl_run` の `until_break: false` で発火を無視して進めることもできます。
+  生出力（枠付き 320×240、512 ドット/インターレース時は 640×480、`source_width`/`source_height`）で、MSX の表示領域を
+  `display_area` で返します。撮れるのは表示中のビデオソースです（V9968 カートリッジの画面は `set videosource V9968` 後）。
+  ステートと一緒にその時の画面も保存するので、`arcl_load_state` の直後でも撮れます。
+- **入力**（12.5/12.6）：キー名は大文字小文字を区別せず、応答は小文字の正式名です。
+  共通名 `a`–`z` `0`–`9` `return`（`enter`）`space` `escape`（`esc`）`backspace`（`bs`）`tab` `shift` `ctrl`
+  `up` `down` `left` `right` `home` `insert`（`ins`）`delete`（`del`）`f1`–`f10`（`f6`–`f10` は SHIFT + `f1`–`f5`）、
+  記号キー `minus` `equal` `comma` `period` `slash` `semicolon` `colon` `at` `leftbracket` `rightbracket` `backslash`（`yen`）
+  `caret` `underscore`（機械のキー配列で決まり、その配列に単独のキーが無い記号は `unknown_key`。例：国際配列の `colon`）。
+  MSX だけのキー：`graph` `code`（`kana`）`caps` `stop` `select` `kp0`–`kp9` `kp*` `kp+` `kp/` `kp-` `kp,` `kp.`、
+  それと `"row,bit"`（キーマトリクスの位置）。`tap` は既定 1 フレームで、ちょうど `frames` だけ進めます。
+  ジョイスティック・マウスは `port` 0（A、既定）/ 1（B）で、未接続ならそのポートに自動で接続します。
+  `arcl_joypad` は `button`（`up` `down` `left` `right` `a` `b`）。`arcl_mouse` の `move` は時間を進めません。
+  `arcl_type` は打てた数 `typed` と配列に無くて捨てた数 `dropped` を返します。押したままの入力は `arcl_input_state` の
+  `keys`・`joypad`（ポートごと）・`mouse` で読み戻せ、人間のキー操作と同じキーマトリクスに合流します（`matrix_keys`）。
+- **ステート**（12.9）：`slot`（`[A-Za-z0-9_-]` 64 文字まで）は openMSX の savestates フォルダのファイル
+  （`~/.openMSX/savestates/<slot>.oms`、Windows は `Documents\openMSX\savestates`）で、プロセスが終わっても残り、
+  同じ名前は上書きです。`path` を渡すと `-mcp-root` の下のファイルに保存します。応答は `slot` と `path`。
+- **デバッグ（L2）**（12.10）：ブレークポイントと watchpoint の発火は命令単位で正確に止まります（フレーム境界まで待ちません）。
+  機械を進める tool は `until_break: true` を渡したときだけ発火で止まり、`stop_reason: "breakpoint"` と `break`
+  （`id` `type` `pc` `address` `size` `value` `is_write`、逆アセンブルの `instruction`、一文の `description`）を返します。
+  渡さなければ発火しても止まりません（発火回数は数えます）。`arcl_resume` で連続実行中の発火は機械を止めます。
+  `add` は `id` を返し、`remove` は `id` を受け取ります。ステップオーバーの途中で利用者のブレークポイントに当たると
+  （`until_break` 付きなら）`breakpoint` として報告します。
   watchpoint が見るのは Z80 のアクセス（メモリと I/O ポート）だけで、VDP のコマンドエンジンや Geo3D による VRAM の
   書き換えは対象外です。コードへの read watchpoint は命令フェッチでも発火します。I/O の番地は下位 8 ビットで報告します。
   watchpoint が 1 つも無いときは openMSX 本来の高速経路のままです。ブレークポイントはステートのロードやリセットの後も
   張り直されます。フレーム境界で止まった直後は CPU が HALT 中のことが多く、そのときの `arcl_step` は HALT の
   1 サイクルになります（`arcl_registers` の `halted` で分かります）。
-- **マクロ**：`arcl_input_macro` の各ステップは `{"tool": ..., "args": ...}` で単体 tool と同じ引数です。
-  上限は 256 ステップ・36000 フレーム。失敗したステップで止まり、`applied` に適用済みの数を返します（巻き戻しはしません）。
-  ブレークポイントで止まったステップでもそこで終わります。
+- **マクロ**（12.7）：`arcl_input_macro` の各ステップは `{"tool": "arcl_key", "args": {...}}` で単体 tool と同じ引数です。
+  先に全ステップを検査し（だめなら何も実行せず `steps_completed: 0`）、実行中は失敗したステップで止まって
+  `steps_completed`・`failed_step`・`error` を返します（巻き戻しはしません）。応答は `steps_completed`・`frames_used`（合計）・
+  `results`（各ステップの応答）。上限は 256 ステップ・36000 フレーム。
+- **音**（12.8）：`arcl_audio_record {frames, path?}` は openMSX の録音（`record -audioonly`）で混合出力を録りながら
+  `frames` だけ進め、`peak` `rms` `silent` `first_sound_sample` `rate` `samples` を返します。openMSX のミキサーは
+  512 サンプル単位で出すので、`samples` は 512 の倍数です（44.1 kHz で最大約 12 ms 短い）。
+- **以前の形**：`arcl_save_state {name}`、`arcl_joypad {buttons, port 1|2}`、`arcl_mouse {port "A"|"B"}`、
+  `arcl_write_mem {data_hex}`、`arcl_breakpoint {bp_id}`、`max_frames`、マクロの平らな引数と `op` も当面受け付けます
+  （応答は v0.6 の形です）。
 
 **再現できる範囲**（仕様 4.8）：同じステートを `arcl_load_state` し、同じフレームに同じ入力を与えて
 `arcl_run` / `tap` / `arcl_type` / `arcl_input_macro` で進めると、同じフレーム列になります（入力は openMSX の
 記録されるコマンドとして与えるため、リプレイ・巻き戻しにも載ります）。再現しないもの：`arcl_resume` で連続実行中に
 与えた入力の着弾時刻、ホストのキーボード・マウス・ジョイスティック、ホストの時計を使うデバイス。
 
-未実装：`arcl_snapshot`、
-`arcl_audio_record`、L3、`arcl_rewind`/`arcl_speed`、`msx_*` 固有 tool。
+未実装：`arcl_snapshot`、L3、`arcl_rewind`/`arcl_speed`、`arcl_link`（12.12、契約のみ）、`msx_*` 固有 tool。
 
 注意：C-BIOS は起動直後の数秒間に打たれたキーを取りこぼすことがあります（`type` を使った openMSX 単体でも同じ）。
-起動後しばらく `arcl_run` してから入力してください。
+起動後しばらく `arcl_run` してから入力してください。1 フレームだけの `tap` も取りこぼすことがあります。
 
 ## 実装した V9968 の機能
 
@@ -488,7 +519,7 @@ vvp -n x.vvp +cmd=F0 +nx=64 +ny=8 +hs=0 +bytes=255     # XFER <R#46 から CE=0 
 python3 tests/arcl/test_arcl.py
 ```
 
-テスト用の MCP クライアント（`tests/arcl/mcp_client.py`）で openMSX を `-mcp` 付きで起動し、仕様 9 章の受入条件
+テスト用の MCP クライアント（`tests/arcl/mcp_client.py`）で openMSX を `-mcp` 付きで起動し、仕様 12 章（v0.6）の形と 9 章の受入条件
 （`arcl_run` だけでプロンプトまで到達、save → 操作 → load → 同じ操作で画面が一致、連続実行中の撮影、
 切り出し + 拡大の寸法、押下状態の読み戻し）と、レイヤの制限、入力、マクロ、コンソール、`arcl_command`、
 L2（実行ブレークポイント、メモリ書き込み・I/O 読み出しの watchpoint と発火元の報告、ステップ実行とステップオーバー、
