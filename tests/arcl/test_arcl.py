@@ -12,6 +12,7 @@ import os
 import struct
 import sys
 import tempfile
+import time
 import zlib
 
 from mcp_client import Client
@@ -502,6 +503,22 @@ def main():
           s['break']['pc'] == '0x4036', s)
     s, e, _ = c.tool('arcl_status')
     check('status has the last break', s['last_break']['pc'] == '0x4036', s)
+
+    # spec 12.3: a hit while free running stops the machine; status and
+    # pause carry it as 'break' (JIFFY 0xFC9E is written by every interrupt)
+    c.tool('arcl_breakpoint', {'action': 'clear'})
+    c.tool('arcl_breakpoint', {'action': 'add', 'type': 'write', 'address': '0xfc9e'})
+    c.tool('arcl_resume')
+    time.sleep(0.5)
+    s, e, _ = c.tool('arcl_status')
+    p, pe, _ = c.tool('arcl_pause')
+    check('free-run hit stops the machine, status and pause carry break',
+          s['state'] == 'paused' and s.get('break', {}).get('address') == '0xfc9e' and
+          p.get('break', {}).get('id') == s['break']['id'], (s.get('state'), s.get('break'), p.get('break')))
+    s, e, _ = c.tool('arcl_run', {'frames': 1})
+    s, e, _ = c.tool('arcl_status')
+    check('break is gone once time advances', 'break' not in s and 'last_break' in s, s.get('break'))
+    c.tool('arcl_breakpoint', {'action': 'clear'})
     c.close()
 
     for f in savestates:  # (~/.openMSX/... or Documents\openMSX\... on Windows)

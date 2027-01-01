@@ -568,6 +568,7 @@ void ArclMcpServer::runFrames(int maxFrames, std::function<std::optional<std::st
 	}
 	if (maxFrames <= 0) { done("frames", 0); return; }
 
+	freeRunBreak = false;
 	if (loadedPicture) loadedPictureOld = true; // frames are drawn again from here
 	wait.emplace();
 	wait->maxFrames = maxFrames;
@@ -661,16 +662,23 @@ void ArclMcpServer::registerTools()
 	    R"J({"type":"object","properties":{"frames":{"type":"integer","minimum":1,"description":"frames to run (the most, with a stop condition)"},"text_match":{"type":"string","description":"L1: stop when this text appears on the console"},)J" R"J("until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"})J" R"J(}})J",
 	    [this](const Json& a, Reply r) { toolRun(a, std::move(r)); });
 	add("arcl_pause", LAYER_CONTROL, "Control",
-	    "Stops the machine now (CPU break). Use it to think while continuously running.",
+	    "Stops the machine now (CPU break). Use it to think while continuously running. "
+	    "When free running already stopped at a breakpoint / watchpoint hit, the reply "
+	    "carries that hit as 'break'.",
 	    R"J({"type":"object","properties":{}})J",
 	    [this](const Json&, Reply r) {
 		    breakNow();
-		    r(withCommon(Json::object()), false);
+		    Json p = Json::object();
+		    if (freeRunBreak) p["break"] = lastHit;
+		    r(withCommon(p), false);
 	    });
 	add("arcl_resume", LAYER_CONTROL, "Control",
-	    "Runs the machine continuously in real time (until arcl_pause or arcl_run).",
+	    "Runs the machine continuously in real time (until arcl_pause or arcl_run). A "
+	    "breakpoint / watchpoint hit stops it like a debugger (state paused); arcl_status "
+	    "and arcl_pause then carry the hit as 'break'.",
 	    R"J({"type":"object","properties":{}})J",
 	    [this](const Json&, Reply r) {
+		    freeRunBreak = false;
 		    if (loadedPicture) loadedPictureOld = true;
 		    tcl("set throttle on");
 		    tcl("set pause off");
@@ -687,6 +695,7 @@ void ArclMcpServer::registerTools()
 	    R"J({"type":"object","properties":{}})J",
 	    [this](const Json&, Reply r) {
 		    bool stopped = isStopped();
+		    freeRunBreak = false;
 		    tcl("reset");
 		    if (stopped) breakNow();
 		    reinstallBreakpoints();
@@ -1015,6 +1024,8 @@ void ArclMcpServer::toolStatus(Reply reply)
 		r["breakpoints"] = int64_t(breakpoints.size());
 		if (!lastHit.isNull()) r["last_break"] = lastHit;
 	}
+	// spec 12.3: free running stopped at this hit (until time advances again)
+	if (freeRunBreak) r["break"] = lastHit;
 	r["layers"] = layerNames(layers);
 	r["openmsx_log"] = stdio.logDestination(); // where openMSX's own messages go
 	r["reproducible"] =
@@ -1116,6 +1127,7 @@ void ArclMcpServer::toolSaveState(const Json& args, Reply reply)
 void ArclMcpServer::toolLoadState(const Json& args, Reply reply)
 {
 	auto [slot, file] = stateFile(args);
+	freeRunBreak = false;
 	std::error_code ec;
 	if (!std::filesystem::is_regular_file(file, ec)) {
 		throw ArclError(slot.empty() ? "no state file " + file : "no saved state in slot '" + slot + "'",
@@ -2486,7 +2498,9 @@ void ArclMcpServer::onHit(std::span<const TclObject> tokens)
 		stepHit = true; // during a single step (reported with until_break)
 		return;
 	}
-	// running continuously (arcl_resume): stop like a debugger breakpoint
+	// spec 12.3: running continuously (arcl_resume): stop like a debugger
+	// breakpoint; arcl_status and arcl_pause report the hit as 'break'
+	freeRunBreak = true;
 	breakNow();
 }
 
@@ -2861,6 +2875,7 @@ void ArclMcpServer::stepOnce(bool over, int maxFrames, bool untilBreak,
 		return;
 	}
 	stepHit = false;
+	freeRunBreak = false;
 	stepCont = [this, k, untilBreak] {
 		bool hit = stepHit;
 		stepHit = false;

@@ -161,6 +161,9 @@ private:
 	int nextBpId = 1;
 	std::optional<Breakpoint> tempBp; // step over
 	Json lastHit;
+	// spec 12.3: free running (arcl_resume) stopped at a hit (lastHit);
+	// arcl_status and arcl_pause report it as 'break' until time advances
+	bool freeRunBreak = false;
 	// single stepping (arcl_step): continuation after 'debug step' broke again
 	std::function<void()> stepCont;
 	bool stepHit = false; // a user breakpoint / watchpoint fired during a single step
