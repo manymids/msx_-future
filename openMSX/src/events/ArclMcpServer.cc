@@ -723,7 +723,7 @@ void ArclMcpServer::registerTools()
 	    "N frame pixels (e.g. 8). 'path' also saves the PNG under the MCP root, "
 	    "'inline'=false leaves the image out of the reply. Does not advance the machine. "
 	    "Shows the active video source (see arcl_status).",
-	    R"J({"type":"object","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"w":{"type":"integer","minimum":1},"h":{"type":"integer","minimum":1},"scale":{"type":"integer","minimum":1,"maximum":16},"grid":{"type":"integer","minimum":0},"path":{"type":"string"},"inline":{"type":"boolean"}}})J",
+	    R"J({"type":"object","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"w":{"type":"integer","minimum":1},"h":{"type":"integer","minimum":1},"scale":{"type":"integer","minimum":1,"maximum":16},"grid":{"type":["integer","boolean"],"minimum":0},"path":{"type":"string"},"inline":{"type":"boolean"}}})J",
 	    [this](const Json& a, Reply r) { toolScreenshot(a, std::move(r)); });
 	add("arcl_key", 0, "Action",
 	    "MSX keyboard key(s): action press / release / tap (default). 'tap' holds the "
@@ -731,9 +731,9 @@ void ArclMcpServer::registerTools()
 	    "releases them (frames_used == frames). Names are case-insensitive (replies use "
 	    "lower case): a-z, 0-9, return (enter), space, escape (esc), backspace (bs), tab, "
 	    "shift, ctrl, up, down, left, right, home, insert (ins), delete (del), f1-f10 "
-	    "(f6-f10 = shift+f1-f5), the symbol keys of the layout (minus, equal, comma, "
+	    "(f6-f10 = shift+f1-f5), the symbol keys (minus, equal, comma, "
 	    "period, slash, semicolon, colon, at, leftbracket, rightbracket, backslash, caret, "
-	    "underscore), MSX keys graph, code (kana), caps, stop, select, kp0-kp9, kp* kp+ "
+	    "underscore; SHIFT + a key where the layout has none of its own), MSX keys graph, code (kana), caps, stop, select, kp0-kp9, kp* kp+ "
 	    "kp/ kp- kp, kp., or 'row,bit' of the key matrix. A list is a combination. Use "
 	    "arcl_type for text. Pressed keys stay pressed across arcl_run.",
 	    R"J({"type":"object","properties":{"key":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"action":{"type":"string","enum":["press","release","tap"]},"frames":{"type":"integer","minimum":1,"description":"tap length (default 1)"},)J" R"J("until_break":{"type":"boolean","description":"stop at a breakpoint / watchpoint hit (L2); default false"})J" R"J(},"required":["key"]})J",
@@ -1146,7 +1146,17 @@ void ArclMcpServer::toolLoadState(const Json& args, Reply reply)
 	} catch (ArclError& e) {
 		throw ArclError(std::string("cannot load the state: ") + e.what(), "bad_argument");
 	}
-	heldKeys.clear(); // the restored keyboard matrix is the saved one
+	// The restored keyboard matrix is the saved one: what is down in it is
+	// held, so that it is reported and can be released.
+	heldKeys.clear();
+	for (int row = 0; row <= 10; ++row) {
+		int v = 0xFF;
+		try { v = std::stoi(tcl("debug read keymatrix " + std::to_string(row))); } catch (...) {}
+		for (int bit = 0; bit < 8; ++bit) {
+			if (!(v & (1 << bit))) heldKeys[keyName(row, bit)] = {KeyPos{row, bit}};
+		}
+	}
+	if (auto* v = vdp()) v->drawLoadedFrame();
 	if (stopped) breakNow();
 	reinstallBreakpoints(); // the debugger state belongs to the old machine
 	loadedPicture.reset();
@@ -1231,7 +1241,8 @@ void ArclMcpServer::toolScreenshot(const Json& args, Reply reply)
 	int w = int(args.has("w") ? args["w"].getInt(0) : int(W) - x);
 	int h = int(args.has("h") ? args["h"].getInt(0) : int(H) - y);
 	int scale = int(args["scale"].getInt(1));
-	int grid = int(args["grid"].getInt(0));
+	// a line every 'grid' source dots; true = 8
+	int grid = args["grid"].isBool() ? (args["grid"].getBool() ? 8 : 0) : int(args["grid"].getInt(0));
 	bool inl = args.has("inline") ? args["inline"].getBool(true) : true;
 	if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > int(W) || y + h > int(H)) {
 		throw ArclError("crop x/y/w/h outside the " + std::to_string(W) + "x" +
@@ -1411,7 +1422,15 @@ std::optional<ArclMcpServer::KeyDef> ArclMcpServer::lookupKey(std::string_view n
 	for (const auto& [n, ch] : SYMBOL_KEYS) {
 		if (n == name) {
 			if (auto p = symbolKey(ch)) return KeyDef{name, {*p}};
-			return std::nullopt; // not a key of this layout
+			// no key of its own in this layout: SHIFT + the key that
+			// has it (int layout: ':' is SHIFT + ';')
+			auto* b = board();
+			auto* kb = b ? b->getKeyboard() : nullptr;
+			if (!kb) return std::nullopt;
+			if (auto p = kb->arclKeyFor(static_cast<unsigned char>(ch), true)) {
+				return KeyDef{name, {KeyPos{6, 0}, KeyPos{p->first, p->second}}};
+			}
+			return std::nullopt;
 		}
 	}
 	return std::nullopt;

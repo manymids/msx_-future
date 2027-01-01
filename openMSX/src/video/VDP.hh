@@ -205,6 +205,12 @@ public:
 	  */
 	[[nodiscard]] std::array<std::array<uint8_t, 3>, 16> getMSX1Palette() const;
 
+	/** Draw the frame that is going on from its beginning. After loading a
+	  * state the renderer waits for the next frame, and the one that was
+	  * loaded would be black.
+	  */
+	void drawLoadedFrame();
+
 	/** Get the display mode the VDP is in.
 	  * @return The current display mode.
 	  */

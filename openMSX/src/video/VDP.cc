@@ -820,6 +820,11 @@ void VDP::scheduleHScan(EmuTime time)
 //       frame when their callback occurs.
 //       But I'm not sure how to handle the PAL/NTSC setting (which also
 //       influences the frequency at which E/O toggles).
+void VDP::drawLoadedFrame()
+{
+	renderer->frameStart(frameStartTime.getTime());
+}
+
 void VDP::frameStart(EmuTime time)
 {
 	++frameCount;

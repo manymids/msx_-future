@@ -333,12 +333,12 @@ Windows での登録方法（`openmsx-mcp.exe`）は [MCP クライアントへ�
 - **画面**：MCP 有効時は全フレームを描画するので、停止した時点のフレームがそのまま撮れます。座標は openMSX の
   生出力（枠付き 320×240、512 ドット/インターレース時は 640×480、`source_width`/`source_height`）で、MSX の表示領域を
   `display_area` で返します。撮れるのは表示中のビデオソースです（V9968 カートリッジの画面は `set videosource V9968` 後）。
-  ステートと一緒にその時の画面も保存するので、`arcl_load_state` の直後でも撮れます。
+  ステートと一緒にその時の画面も保存するので、`arcl_load_state` の直後でも撮れます。`grid` は元の画面のドット数での間隔で、`true` は 8 です。
 - **入力**（12.5/12.6）：キー名は大文字小文字を区別せず、応答は小文字の正式名です。
   共通名 `a`–`z` `0`–`9` `return`（`enter`）`space` `escape`（`esc`）`backspace`（`bs`）`tab` `shift` `ctrl`
   `up` `down` `left` `right` `home` `insert`（`ins`）`delete`（`del`）`f1`–`f10`（`f6`–`f10` は SHIFT + `f1`–`f5`）、
   記号キー `minus` `equal` `comma` `period` `slash` `semicolon` `colon` `at` `leftbracket` `rightbracket` `backslash`（`yen`）
-  `caret` `underscore`（機械のキー配列で決まり、その配列に単独のキーが無い記号は `unknown_key`。例：国際配列の `colon`）。
+  `caret` `underscore`（機械のキー配列で決まり、その配列に単独のキーが無い記号は、それを打つ SHIFT + キー。例：国際配列の `colon` は SHIFT + `;`）。
   MSX だけのキー：`graph` `code`（`kana`）`caps` `stop` `select` `kp0`–`kp9` `kp*` `kp+` `kp/` `kp-` `kp,` `kp.`、
   それと `"row,bit"`（キーマトリクスの位置）。`tap` は既定 1 フレームで、ちょうど `frames` だけ進めます。
   ジョイスティック・マウスは `port` 0（A、既定）/ 1（B）で、未接続ならそのポートに自動で接続します。
