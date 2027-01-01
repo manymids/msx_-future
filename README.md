@@ -351,11 +351,11 @@ Windows での登録方法（`openmsx-mcp.exe`）は [MCP クライアントへ�
 - **デバッグ（L2）**（12.10）：ブレークポイントと watchpoint の発火は命令単位で正確に止まります（フレーム境界まで待ちません）。
   機械を進める tool は `until_break: true` を渡したときだけ発火で止まり、`stop_reason: "breakpoint"` と `break`
   （`id` `type` `pc` `address` `size` `value` `is_write`、逆アセンブルの `instruction`、一文の `description`）を返します。
-  渡さなければ発火しても止まりません（発火回数は数えます）。`arcl_resume` で連続実行中の発火は機械を止めます。
+  渡さなければ発火しても止まりません（発火回数は数えます）。`arcl_resume` で連続実行中の発火はデバッガと同じく機械を止め（`state` は `"paused"`）、次に時間を進めるまで `arcl_status` と `arcl_pause` の応答に同じ形の `break` が入ります（`arcl_status` の `last_break` は最後の発火を時間を進めた後も残します）。
   `add` は `id` を返し、`remove` は `id` を受け取ります。ステップオーバーの途中で利用者のブレークポイントに当たると
   （`until_break` 付きなら）`breakpoint` として報告します。
   watchpoint が見るのは Z80 のアクセス（メモリと I/O ポート）だけで、VDP のコマンドエンジンや Geo3D による VRAM の
-  書き換えは対象外です。コードへの read watchpoint は命令フェッチでも発火します。I/O の番地は下位 8 ビットで報告します。
+  書き換えは対象外です。コードへの read watchpoint は命令フェッチでも発火します。I/O の番地は下位 8 ビットで報告します。`pc` は発火した命令の先頭の番地、`size` は常に 1（1 バイトごとの発火）です。
   watchpoint が 1 つも無いときは openMSX 本来の高速経路のままです。ブレークポイントはステートのロードやリセットの後も
   張り直されます。フレーム境界で止まった直後は CPU が HALT 中のことが多く、そのときの `arcl_step` は HALT の
   1 サイクルになります（`arcl_registers` の `halted` で分かります）。
